@@ -42,7 +42,7 @@ class ClientAuth
             ? explode('|', $token, 2)[0]
             : null;
 
-        Log::info('ClientAuth middleware check', [
+        Log::debug('ClientAuth middleware check', [
             'path' => $request->path(),
             'has_token' => $token ? true : false,
             'token_id' => $tokenId,
@@ -50,7 +50,7 @@ class ClientAuth
         ]);
 
         if (! $token) {
-            Log::info('ClientAuth redirecting to login because token missing', [
+            Log::debug('ClientAuth redirecting to login because token missing', [
                 'path' => $request->path(),
             ]);
 
@@ -62,7 +62,7 @@ class ClientAuth
         $expired = $accessToken?->expires_at?->isPast() ?? false;
 
         if (! $accessToken || $expired || ! $tokenable instanceof User || ! $tokenable->isClient()) {
-            Log::info('ClientAuth redirecting to login because token invalid', [
+            Log::debug('ClientAuth redirecting to login because token invalid', [
                 'path' => $request->path(),
             ]);
 

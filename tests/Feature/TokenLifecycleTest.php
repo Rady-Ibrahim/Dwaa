@@ -6,7 +6,9 @@ use App\Models\User;
 use App\Models\UserDevice;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Laravel\Sanctum\Sanctum;
+use Mockery;
 use Tests\TestCase;
 
 class TokenLifecycleTest extends TestCase
@@ -95,9 +97,72 @@ class TokenLifecycleTest extends TestCase
             'password' => 'password',
             'device_name' => 'Second Phone',
             'device_fingerprint' => 'second-fingerprint',
-        ])->assertStatus(422);
+        ])->assertStatus(409)
+            ->assertJsonPath('code', 'device_limit_reached')
+            ->assertJsonPath('max_devices', 1)
+            ->assertJsonStructure(['errors' => ['phone']]);
 
         $this->assertSame(1, $user->devices()->count());
+    }
+
+    public function test_login_uses_device_cookie_when_fingerprint_is_missing(): void
+    {
+        $user = User::factory()->create([
+            'role' => User::ROLE_CLIENT,
+            'is_active' => true,
+            'subscription_expires_at' => now()->addYear(),
+            'max_devices' => 1,
+        ]);
+
+        $this->postJson('/api/login', [
+            'phone' => $user->phone,
+            'password' => 'password',
+            'device_name' => 'Cookie Device',
+        ])->assertOk();
+
+        $device = $user->devices()->firstOrFail();
+
+        $this->withCredentials()
+            ->withUnencryptedCookie('device_id', $device->device_fingerprint)
+            ->postJson('/api/login', [
+                'phone' => $user->phone,
+                'password' => 'password',
+                'device_name' => 'Cookie Device',
+            ])->assertOk();
+
+        $this->assertSame(1, $user->devices()->count());
+    }
+
+    public function test_device_limit_warning_is_throttled(): void
+    {
+        $user = User::factory()->create([
+            'role' => User::ROLE_CLIENT,
+            'is_active' => true,
+            'subscription_expires_at' => now()->addYear(),
+            'max_devices' => 1,
+        ]);
+
+        $this->postJson('/api/login', [
+            'phone' => $user->phone,
+            'password' => 'password',
+            'device_name' => 'First Phone',
+            'device_fingerprint' => 'first-fingerprint',
+        ])->assertOk();
+
+        Log::spy();
+
+        foreach ([1, 2] as $attempt) {
+            $this->postJson('/api/login', [
+                'phone' => $user->phone,
+                'password' => 'password',
+                'device_name' => 'Second Phone',
+                'device_fingerprint' => 'second-fingerprint',
+            ])->assertStatus(409);
+        }
+
+        Log::shouldHaveReceived('warning')
+            ->with('Login blocked — max registered devices reached', Mockery::any())
+            ->once();
     }
 
     public function test_device_revocation_deletes_that_device_and_legacy_tokens(): void

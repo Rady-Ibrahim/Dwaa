@@ -2,7 +2,7 @@
 
 namespace App\Models;
 
-use App\Support\SafeCache;
+use App\Support\CompareCache;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -29,7 +29,7 @@ class Product extends Model
 
     private static function invalidatePlatformCache(): void
     {
-        SafeCache::forget('platform_compare_products_cache_v3');
+        CompareCache::invalidatePlatform();
     }
 
     public function supplier(): BelongsTo

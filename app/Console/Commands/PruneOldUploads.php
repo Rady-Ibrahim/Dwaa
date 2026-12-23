@@ -3,6 +3,7 @@
 namespace App\Console\Commands;
 
 use App\Models\Upload;
+use App\Support\CompareCache;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Storage;
 
@@ -23,15 +24,21 @@ class PruneOldUploads extends Command
             ->whereNotIn('status', ['processing'])
             ->get();
 
-        $this->info('Found ' . $uploads->count() . ' uploads to prune.');
+        $this->info('Found '.$uploads->count().' uploads to prune.');
 
         $deleted = 0;
+        $deletedIds = [];
         foreach ($uploads as $u) {
             if ($u->file_path && Storage::disk('local')->exists($u->file_path)) {
                 Storage::disk('local')->delete($u->file_path);
             }
+            $deletedIds[] = (int) $u->id;
             $u->delete();
             $deleted++;
+        }
+
+        if ($deleted > 0) {
+            CompareCache::invalidateAfterBulkCleanup($deletedIds);
         }
 
         $this->info("Pruned {$deleted} uploads.");

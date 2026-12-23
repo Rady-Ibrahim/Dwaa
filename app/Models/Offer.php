@@ -2,7 +2,7 @@
 
 namespace App\Models;
 
-use App\Support\SafeCache;
+use App\Support\CompareCache;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -28,7 +28,7 @@ class Offer extends Model
 
     private static function invalidatePlatformCache(): void
     {
-        SafeCache::forget('platform_compare_products_cache_v3');
+        CompareCache::invalidatePlatform();
     }
 
     protected function casts(): array

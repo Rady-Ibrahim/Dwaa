@@ -20,6 +20,20 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Transient Connection Retry
+    |--------------------------------------------------------------------------
+    |
+    | When enabled, idempotent requests (GET/HEAD) will retry once after a
+    | transient MySQL connection failure (2002/2003/1040/1203). Keep this
+    | disabled until switching to the Unix socket and moving sessions/cache
+    | off the database has been verified on shared hosting.
+    |
+    */
+
+    'retry_on_transient' => (bool) env('DB_RETRY_ON_TRANSIENT', false),
+
+    /*
+    |--------------------------------------------------------------------------
     | Database Connections
     |--------------------------------------------------------------------------
     |
@@ -58,6 +72,7 @@ return [
             'strict' => true,
             'engine' => null,
             'options' => extension_loaded('pdo_mysql') ? array_filter([
+                PDO::ATTR_TIMEOUT => (int) env('DB_TIMEOUT', 5),
                 PDO::MYSQL_ATTR_SSL_CA => env('MYSQL_ATTR_SSL_CA'),
             ]) : [],
         ],
@@ -78,6 +93,7 @@ return [
             'strict' => true,
             'engine' => null,
             'options' => extension_loaded('pdo_mysql') ? array_filter([
+                PDO::ATTR_TIMEOUT => (int) env('DB_TIMEOUT', 5),
                 PDO::MYSQL_ATTR_SSL_CA => env('MYSQL_ATTR_SSL_CA'),
             ]) : [],
         ],

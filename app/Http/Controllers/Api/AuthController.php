@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Exceptions\DeviceLimitReachedException;
 use App\Http\Controllers\Controller;
 use App\Models\User;
 use App\Models\UserDevice;
@@ -12,6 +13,7 @@ use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Laravel\Sanctum\PersonalAccessToken;
 use Symfony\Component\HttpFoundation\Cookie;
@@ -28,6 +30,11 @@ class AuthController extends Controller
      * مدة بقاء كوكي client_token على المتصفح (بالدقائق) — 14 يوم.
      */
     private const TOKEN_COOKIE_MINUTES = 60 * 24 * 14;
+
+    /**
+     * مدة كوكي تعريف الجهاز (سنتان) — يُستخدم كبديل ثابت عند غياب fingerprint.
+     */
+    private const DEVICE_COOKIE_MINUTES = 60 * 24 * 365 * 2;
 
     public function me(Request $request)
     {
@@ -48,7 +55,7 @@ class AuthController extends Controller
 
     public function login(Request $request)
     {
-        Log::info('API login attempt', [
+        Log::debug('API login attempt', [
             'phone' => $request->input('phone'),
             'device_name' => $request->input('device_name'),
             'path' => $request->path(),
@@ -87,10 +94,21 @@ class AuthController extends Controller
 
         // ── نظام الأجهزة الثابتة (مشكلة 0 + 1) ─────────────────────────────
         $fingerprint = trim((string) ($data['device_fingerprint'] ?? ''));
+        $deviceCookie = $request->cookie('device_id');
+        $issueDeviceCookie = false;
 
-        // لو مفيش fingerprint (متصفح قديم / طلب مباشر) نستخدم User-Agent كـ fallback
         if ($fingerprint === '') {
-            $fingerprint = substr(md5($request->userAgent().'_fallback'), 0, 32);
+            // لا نستخدم User-Agent كبديل لأنه يتغيّر ويصنع أجهزة وهمية.
+            // نعتمد على كوكي جهاز ثابت، ثم ننشئ واحداً عند أول دخول.
+            if (is_string($deviceCookie) && preg_match('/^[a-f0-9-]{16,64}$/i', $deviceCookie) === 1) {
+                $fingerprint = $deviceCookie;
+            } else {
+                $fingerprint = (string) Str::uuid();
+                $issueDeviceCookie = true;
+            }
+        } elseif (! is_string($deviceCookie) || $deviceCookie !== $fingerprint) {
+            // زامن الكوكي مع الـ fingerprint القادم من العميل ليبقى بديلاً ثابتاً.
+            $issueDeviceCookie = true;
         }
 
         $deviceName = $data['device_name'] ?? 'api';
@@ -123,21 +141,26 @@ class AuthController extends Controller
                 $registeredCount = UserDevice::query()->where('user_id', $lockedUser->id)->count();
 
                 if ($registeredCount >= $maxAllowed) {
-                    Log::warning('Login blocked — max registered devices reached', [
-                        'user_id' => $lockedUser->id,
-                        'phone' => $data['phone'],
-                        'registered_devices' => $registeredCount,
-                        'max_allowed' => $maxAllowed,
-                        'fingerprint' => $fingerprint,
-                    ]);
+                    $logKey = 'login_blocked_log:'.$lockedUser->id.':'.substr(sha1($fingerprint), 0, 16);
 
-                    throw ValidationException::withMessages([
-                        'phone' => [
-                            'تم الوصول للحد الأقصى للأجهزة المسجلة ('
-                            .$maxAllowed
-                            .'). يرجى التواصل مع الإدارة لإدارة أجهزتك.',
-                        ],
-                    ]);
+                    if (! SafeCache::get($logKey, false)) {
+                        SafeCache::put($logKey, true, 300);
+
+                        Log::warning('Login blocked — max registered devices reached', [
+                            'user_id' => $lockedUser->id,
+                            'phone' => $data['phone'],
+                            'registered_devices' => $registeredCount,
+                            'max_allowed' => $maxAllowed,
+                            'fingerprint' => $fingerprint,
+                        ]);
+                    }
+
+                    throw new DeviceLimitReachedException(
+                        (int) $maxAllowed,
+                        'تم الوصول للحد الأقصى للأجهزة المسجلة ('
+                        .$maxAllowed
+                        .'). يرجى التواصل مع الإدارة لإدارة أجهزتك.',
+                    );
                 }
 
                 // سجّل الجهاز الجديد
@@ -160,7 +183,7 @@ class AuthController extends Controller
         });
 
         if ($isNewDevice) {
-            Log::info('New device registered', [
+            Log::debug('New device registered', [
                 'user_id' => $user->id,
                 'device_id' => $existingDevice->id,
                 'fingerprint' => $fingerprint,
@@ -170,7 +193,7 @@ class AuthController extends Controller
 
         $token = $newAccessToken->plainTextToken;
 
-        Log::info('API login successful', [
+        Log::debug('API login successful', [
             'phone' => $data['phone'],
             'user_id' => $user->id,
             'device_id' => $existingDevice->id,
@@ -191,7 +214,13 @@ class AuthController extends Controller
             ],
         ]);
 
-        return $response->cookie($this->tokenCookie($token));
+        $response = $response->cookie($this->tokenCookie($token));
+
+        if ($issueDeviceCookie) {
+            $response = $response->cookie($this->deviceCookie($fingerprint));
+        }
+
+        return $response;
     }
 
     public function logout(Request $request)
@@ -283,7 +312,7 @@ class AuthController extends Controller
             return response()->json(['message' => 'غير مصرح'], Response::HTTP_UNAUTHORIZED);
         }
 
-        Log::info('API token refreshed', [
+        Log::debug('API token refreshed', [
             'user_id' => $user->id,
             'device' => $name,
             'token_id' => $refreshed['id'],
@@ -305,6 +334,21 @@ class AuthController extends Controller
             null,
             app()->environment('production'),
             false,
+            false,
+            'lax'
+        );
+    }
+
+    private function deviceCookie(string $fingerprint): Cookie
+    {
+        return cookie(
+            'device_id',
+            $fingerprint,
+            self::DEVICE_COOKIE_MINUTES,
+            '/',
+            null,
+            app()->environment('production'),
+            true,
             false,
             'lax'
         );

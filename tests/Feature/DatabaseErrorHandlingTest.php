@@ -223,6 +223,74 @@ class DatabaseErrorHandlingTest extends TestCase
         $this->assertGreaterThan($timeout, config('queue.connections.database.retry_after'));
     }
 
+    public function test_transient_database_errors_return_503_with_retry_after(): void
+    {
+        $this->registerFailingRoute('/api/__db_2002', 2002);
+
+        Log::spy();
+
+        $this->getJson('/api/__db_2002')
+            ->assertStatus(503)
+            ->assertHeader('Retry-After', '3')
+            ->assertJsonPath('status', 'error');
+
+        Log::shouldHaveReceived('warning')
+            ->with('db_connection_transient', Mockery::on(
+                fn (array $context) => ($context['mysql_error_code'] ?? null) === 2002
+            ));
+
+        Log::shouldNotHaveReceived('error');
+    }
+
+    public function test_transient_database_errors_return_503_on_web_pages(): void
+    {
+        $this->registerFailingRoute('/__db_2002_web', 2002);
+
+        Log::spy();
+
+        $this->get('/__db_2002_web')
+            ->assertStatus(503)
+            ->assertHeader('Retry-After', '3');
+    }
+
+    public function test_safe_cache_remember_with_stale_writes_primary_and_stale_copies(): void
+    {
+        $value = SafeCache::rememberWithStale('test:pcache', 60, 600, fn () => ['ok' => true]);
+
+        $this->assertSame(['ok' => true], $value);
+        $this->assertSame(['ok' => true], SafeCache::get('test:pcache'));
+        $this->assertSame(['ok' => true], SafeCache::get('test:pcache:stale'));
+    }
+
+    public function test_safe_cache_remember_with_stale_serves_stale_when_lock_is_held(): void
+    {
+        SafeCache::forget('test:pcache2');
+        SafeCache::put('test:pcache2:stale', ['stale' => true], 600);
+
+        $lock = SafeCache::lock('test:pcache2:lock', 60);
+        $this->assertNotNull($lock);
+        $this->assertTrue($lock->get());
+
+        try {
+            $value = SafeCache::rememberWithStale('test:pcache2', 60, 600, fn () => ['built' => true]);
+
+            $this->assertSame(['stale' => true], $value);
+        } finally {
+            SafeCache::release($lock, 'test:pcache2:lock');
+        }
+    }
+
+    public function test_safe_cache_forget_with_stale_removes_both_copies(): void
+    {
+        SafeCache::put('test:pcache3', 'fresh', 60);
+        SafeCache::put('test:pcache3:stale', 'stale', 600);
+
+        SafeCache::forgetWithStale('test:pcache3');
+
+        $this->assertNull(SafeCache::get('test:pcache3'));
+        $this->assertNull(SafeCache::get('test:pcache3:stale'));
+    }
+
     private function mockThrowingCache(): void
     {
         $repository = Cache::driver();

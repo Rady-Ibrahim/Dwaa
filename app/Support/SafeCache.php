@@ -34,6 +34,17 @@ final class SafeCache
         }
     }
 
+    public static function add(string $key, mixed $value, DateTimeInterface|DateInterval|int $ttl): bool
+    {
+        try {
+            return Cache::add($key, $value, $ttl);
+        } catch (Throwable $e) {
+            self::report('add', $key, $e);
+
+            return false;
+        }
+    }
+
     public static function forever(string $key, mixed $value): bool
     {
         try {
@@ -54,6 +65,14 @@ final class SafeCache
 
             return false;
         }
+    }
+
+    public static function forgetWithStale(string $key): bool
+    {
+        $primary = self::forget($key);
+        $stale = self::forget(self::staleKey($key));
+
+        return $primary || $stale;
     }
 
     public static function lock(string $key, int $seconds): ?Lock
@@ -89,6 +108,77 @@ final class SafeCache
 
             return $callback();
         }
+    }
+
+    /**
+     * Remember a value while keeping a longer-lived stale copy.
+     *
+     * Only one process may rebuild the value (cache lock). Requests that
+     * arrive during a rebuild are served the stale copy instead of waiting
+     * or triggering another expensive rebuild.
+     */
+    public static function rememberWithStale(
+        string $key,
+        DateTimeInterface|DateInterval|int $ttl,
+        DateTimeInterface|DateInterval|int $staleTtl,
+        Closure $callback,
+    ): mixed {
+        $fresh = self::get($key);
+
+        if ($fresh !== null) {
+            return $fresh;
+        }
+
+        $stale = self::get(self::staleKey($key));
+        $lock = self::lock($key.':lock', 120);
+
+        if ($lock !== null) {
+            try {
+                if ($lock->get()) {
+                    try {
+                        $fresh = self::get($key);
+
+                        if ($fresh !== null) {
+                            return $fresh;
+                        }
+
+                        $value = $callback();
+                        self::put($key, $value, $ttl);
+                        self::put(self::staleKey($key), $value, $staleTtl);
+
+                        return $value;
+                    } finally {
+                        self::release($lock, $key.':lock');
+                    }
+                }
+            } catch (Throwable $e) {
+                self::report('lock', $key.':lock', $e);
+            }
+        }
+
+        if ($stale !== null) {
+            return $stale;
+        }
+
+        for ($attempt = 0; $attempt < 20; $attempt++) {
+            usleep(250_000);
+            $fresh = self::get($key);
+
+            if ($fresh !== null) {
+                return $fresh;
+            }
+        }
+
+        $value = $callback();
+        self::put($key, $value, $ttl);
+        self::put(self::staleKey($key), $value, $staleTtl);
+
+        return $value;
+    }
+
+    private static function staleKey(string $key): string
+    {
+        return $key.':stale';
     }
 
     private static function report(string $operation, string $key, Throwable $e): void

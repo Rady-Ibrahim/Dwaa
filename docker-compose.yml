@@ -1,0 +1,42 @@
+services:
+  app:
+    build:
+      context: ./docker/php
+      dockerfile: Dockerfile
+    image: dwaa-app:latest
+    container_name: dwaa_app
+    restart: unless-stopped
+    working_dir: /var/www/html
+    volumes:
+      - .:/var/www/html
+      - dwaa_vendor:/var/www/html/vendor
+      - dwaa_storage_framework:/var/www/html/storage/framework
+    networks:
+      - dwaa_net
+      - shared_db_net
+
+  nginx:
+    image: nginx:alpine
+    container_name: dwaa_nginx
+    restart: unless-stopped
+    ports:
+      - "8087:80"
+    volumes:
+      - .:/var/www/html
+      - dwaa_vendor:/var/www/html/vendor
+      - dwaa_storage_framework:/var/www/html/storage/framework
+      - ./docker/nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - app
+    networks:
+      - dwaa_net
+
+volumes:
+  dwaa_vendor:
+  dwaa_storage_framework:
+
+networks:
+  dwaa_net:
+    driver: bridge
+  shared_db_net:
+    external: true

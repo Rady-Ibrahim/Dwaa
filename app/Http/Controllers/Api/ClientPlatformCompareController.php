@@ -10,6 +10,7 @@ use App\Models\Upload;
 use App\Services\ExcelSearchService;
 use App\Services\NormalizerService;
 use App\Services\PlatformCompareService;
+use App\Support\CompareCache;
 use App\Support\SafeCache;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
@@ -63,7 +64,7 @@ class ClientPlatformCompareController extends Controller
                 @set_time_limit(600);
             }
 
-            Log::info('PlatformCompare: START', [
+            Log::debug('PlatformCompare: START', [
                 'user_id' => $request->user()?->id,
                 'file_size' => $request->file('file')?->getSize(),
                 'file_mime' => $request->file('file')?->getMimeType(),
@@ -72,7 +73,7 @@ class ClientPlatformCompareController extends Controller
 
             $rows = $this->readRows($request);
 
-            Log::info('PlatformCompare: readRows done', [
+            Log::debug('PlatformCompare: readRows done', [
                 'rows_count' => count($rows),
                 'elapsed_ms' => round((microtime(true) - $startMs) * 1000),
             ]);
@@ -88,7 +89,7 @@ class ClientPlatformCompareController extends Controller
 
             $cache = $this->loadAllPlatformCache($rows);
 
-            Log::info('PlatformCompare: cache loaded', [
+            Log::debug('PlatformCompare: cache loaded', [
                 'products_loaded' => count($cache),
                 'elapsed_ms' => round((microtime(true) - $cacheStart) * 1000),
             ]);
@@ -99,7 +100,7 @@ class ClientPlatformCompareController extends Controller
 
             $lines = $this->platformCompareService->sortLines($lines);
 
-            Log::info('PlatformCompare: DONE', [
+            Log::debug('PlatformCompare: DONE', [
                 'rows_count' => count($rows),
                 'products_count' => count($cache),
                 'lines_count' => count($lines),
@@ -174,7 +175,7 @@ class ClientPlatformCompareController extends Controller
 
             $cache = $this->loadUploadCache($uploadId);
 
-            Log::info('PlatformCompare: fileToUpload cache loaded', [
+            Log::debug('PlatformCompare: fileToUpload cache loaded', [
                 'upload_id' => $uploadId,
                 'products_loaded' => count($cache),
                 'elapsed_ms' => round((microtime(true) - $cacheStart) * 1000),
@@ -186,7 +187,7 @@ class ClientPlatformCompareController extends Controller
                 $this->platformCompareService->buildLines($rows, $cache, $uploadId),
             );
 
-            Log::info('PlatformCompare: fileToUpload DONE', [
+            Log::debug('PlatformCompare: fileToUpload DONE', [
                 'upload_id' => $uploadId,
                 'rows_count' => count($rows),
                 'lines_count' => count($lines),
@@ -351,33 +352,33 @@ class ClientPlatformCompareController extends Controller
 
             $lines = match ($mode) {
                 'vs_platform' => $this->exportBuildMode1($request),
-                'vs_upload'   => $this->exportBuildMode2($request),
-                'uploads'     => $this->exportBuildMode3($request),
-                default       => throw ValidationException::withMessages([
+                'vs_upload' => $this->exportBuildMode2($request),
+                'uploads' => $this->exportBuildMode3($request),
+                default => throw ValidationException::withMessages([
                     'mode' => 'وضع غير صالح. القيم المسموحة: vs_platform, vs_upload, uploads',
                 ]),
             };
 
             $modeLabels = [
                 'vs_platform' => 'vs_platform',
-                'vs_upload'   => 'vs_upload',
-                'uploads'     => 'uploads',
+                'vs_upload' => 'vs_upload',
+                'uploads' => 'uploads',
             ];
 
-            $filename = 'Med_RANKO_Compare_' . ($modeLabels[$mode] ?? 'export') . '_' . now()->format('Y-m-d_His') . '.xlsx';
+            $filename = 'Med_RANKO_Compare_'.($modeLabels[$mode] ?? 'export').'_'.now()->format('Y-m-d_His').'.xlsx';
 
             $export = new PlatformCompareExport($lines);
             $spreadsheet = $export->build();
 
-            $tempPath = storage_path('app/' . $filename);
+            $tempPath = storage_path('app/'.$filename);
             $writer = IOFactory::createWriter($spreadsheet, 'Xlsx');
             $writer->save($tempPath);
             $spreadsheet->disconnectWorksheets();
             unset($spreadsheet);
 
             return response()->download($tempPath, $filename, [
-                'Content-Type'        => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-                'Content-Disposition' => 'attachment; filename="' . $filename . '"',
+                'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                'Content-Disposition' => 'attachment; filename="'.$filename.'"',
             ])->deleteFileAfterSend(true);
         } catch (\Throwable $e) {
             return $this->errorJson($e);
@@ -411,7 +412,7 @@ class ClientPlatformCompareController extends Controller
     private function exportBuildMode2(Request $request): array
     {
         $request->validate([
-            'file'      => ['required', 'file', 'mimes:xlsx,xls,csv', 'max:10240'],
+            'file' => ['required', 'file', 'mimes:xlsx,xls,csv', 'max:10240'],
             'upload_id' => ['required', 'exists:uploads,id'],
         ]);
 
@@ -422,8 +423,8 @@ class ClientPlatformCompareController extends Controller
         }
 
         $uploadId = (int) $request->input('upload_id');
-        $cache    = $this->loadUploadCache($uploadId);
-        $lines    = $this->platformCompareService->buildLines($rows, $cache, $uploadId);
+        $cache = $this->loadUploadCache($uploadId);
+        $lines = $this->platformCompareService->buildLines($rows, $cache, $uploadId);
 
         return $this->platformCompareService->sortLines($lines);
     }
@@ -438,13 +439,13 @@ class ClientPlatformCompareController extends Controller
             'upload_id_b' => ['required', 'exists:uploads,id', 'different:upload_id_a'],
         ]);
 
-        $socketB   = Upload::with('supplier:id,name')->findOrFail($request->input('upload_id_b'));
-        $entriesA  = $this->buildUploadsIndex((int) $request->input('upload_id_a'));
-        $entriesB  = $this->buildUploadsIndex((int) $request->input('upload_id_b'));
+        $socketB = Upload::with('supplier:id,name')->findOrFail($request->input('upload_id_b'));
+        $entriesA = $this->buildUploadsIndex((int) $request->input('upload_id_a'));
+        $entriesB = $this->buildUploadsIndex((int) $request->input('upload_id_b'));
 
-        $lines  = [];
-        $usedB  = [];
-        $usedA  = [];
+        $lines = [];
+        $usedB = [];
+        $usedA = [];
 
         foreach ($entriesA as $name => $entryA) {
             if (! isset($entriesB[$name])) {
@@ -469,7 +470,7 @@ class ClientPlatformCompareController extends Controller
             $preparedA[$nameA] = $this->prepareName((string) $nameA);
         }
 
-        $preparedB     = [];
+        $preparedB = [];
         $bByFirstToken = [];
         foreach ($entriesB as $nameB => $entryB) {
             $preparedB[$nameB] = $this->prepareName((string) $nameB);
@@ -485,9 +486,9 @@ class ClientPlatformCompareController extends Controller
                 continue;
             }
 
-            $bestKey   = null;
+            $bestKey = null;
             $bestScore = 0.0;
-            $prepA     = $preparedA[$nameA];
+            $prepA = $preparedA[$nameA];
 
             $candidateNames = isset($prepA['tokens'][0])
                 ? ($bByFirstToken[$prepA['tokens'][0]] ?? [])
@@ -517,12 +518,13 @@ class ClientPlatformCompareController extends Controller
 
                 if ($score > $bestScore) {
                     $bestScore = $score;
-                    $bestKey   = $nameB;
+                    $bestKey = $nameB;
                 }
             }
 
             if ($bestKey === null || $bestScore < self::MIN_NAME_OVERLAP) {
                 $lines[] = $this->buildOnlyALine($entryA);
+
                 continue;
             }
 
@@ -832,7 +834,7 @@ class ClientPlatformCompareController extends Controller
         $path = $request->file('file')->store('temp/compare-platform/'.now()->format('Y/m'), 'local');
         $fullPath = Storage::disk('local')->path($path);
 
-        Log::info('PlatformCompare: readRows - file stored', [
+        Log::debug('PlatformCompare: readRows - file stored', [
             'path' => $path,
             'fullPath' => $fullPath,
             'exists' => file_exists($fullPath),
@@ -842,7 +844,7 @@ class ClientPlatformCompareController extends Controller
         try {
             $rows = $this->excelSearchService->readRowsAutoForPlatformCompare($fullPath, self::MAX_ROWS);
 
-            Log::info('PlatformCompare: readRows - parsed', [
+            Log::debug('PlatformCompare: readRows - parsed', [
                 'rows_count' => count($rows),
                 'first_row' => $rows[0] ?? null,
             ]);
@@ -859,15 +861,15 @@ class ClientPlatformCompareController extends Controller
      * يُخزّن كـ plain associative arrays + precomputed tokens/numbers
      * لتقليل حجم الكاش وتسريع البناء.
      *
-     * @return array<int, array{id:int, name_ar:string|null, name_en:string|null, code:string|null, normalized_name:string|null, tokens:array, numbers:array, ar_tokens:array, ar_numbers:array, en_tokens:array, en_numbers:array, best_offer: array{id:int, price:float, discount:float, supplier_name:string|null}|null}>
+     * @return array<int, array{id:int, name_ar:string|null, name_en:string|null, code:string|null, normalized_name:string|null, tokens:array, numbers:array, best_offer: array{id:int, price:float, discount:float, supplier_name:string|null}|null}>
      */
     private function loadAllPlatformCache(array $rows): array
     {
         $startMs = microtime(true);
 
-        $cacheKey = 'platform_compare_products_cache_v3';
+        $cacheKey = CompareCache::platformKey();
 
-        $products = SafeCache::remember($cacheKey, 12 * 60 * 60, function (): array {
+        $products = SafeCache::rememberWithStale($cacheKey, 12 * 60 * 60, 48 * 60 * 60, function (): array {
             $rows = DB::table('products')
                 ->join('offers', function ($join) {
                     $join->on('offers.product_id', '=', 'products.id')
@@ -878,22 +880,41 @@ class ClientPlatformCompareController extends Controller
                         });
                 })
                 ->leftJoin('suppliers', 'suppliers.id', '=', 'offers.supplier_id')
+                ->whereNotExists(function ($sub) {
+                    $sub->select(DB::raw(1))
+                        ->from('offers as better')
+                        ->whereColumn('better.product_id', 'offers.product_id')
+                        ->where('better.is_active', true)
+                        ->where(function ($q) {
+                            $q->where('better.expires_at', '>', now())
+                                ->orWhereNull('better.expires_at');
+                        })
+                        ->where(function ($q) {
+                            $q->whereColumn('better.discount', '>', 'offers.discount')
+                                ->orWhere(function ($q) {
+                                    $q->whereColumn('better.discount', '=', 'offers.discount')
+                                        ->whereColumn('better.price', '<', 'offers.price');
+                                })
+                                ->orWhere(function ($q) {
+                                    $q->whereColumn('better.discount', '=', 'offers.discount')
+                                        ->whereColumn('better.price', '=', 'offers.price')
+                                        ->whereColumn('better.id', '<', 'offers.id');
+                                });
+                        });
+                })
                 ->select([
                     'products.id',
                     'products.name_ar',
                     'products.name_en',
                     'products.code',
                     'products.normalized_name',
-                    'products.phonetic_key',
                     'offers.id as offer_id',
                     'offers.price as offer_price',
                     'offers.discount as offer_discount',
                     'suppliers.name as supplier_name',
                 ])
                 ->orderBy('products.id')
-                ->orderBy('offers.discount', 'desc')
-                ->orderBy('offers.price')
-                ->get();
+                ->cursor();
 
             $productsById = [];
 
@@ -902,8 +923,6 @@ class ClientPlatformCompareController extends Controller
 
                 if (! isset($productsById[$pid])) {
                     $normName = (string) ($row->normalized_name ?? '');
-                    $nameAr = (string) ($row->name_ar ?? '');
-                    $nameEn = (string) ($row->name_en ?? '');
 
                     $productsById[$pid] = [
                         'id' => $pid,
@@ -911,13 +930,8 @@ class ClientPlatformCompareController extends Controller
                         'name_en' => $row->name_en,
                         'code' => $row->code,
                         'normalized_name' => $row->normalized_name,
-                        'phonetic_key' => $row->phonetic_key,
                         'tokens' => $this->computeContentTokens($normName),
                         'numbers' => $this->computeContentNumbers($normName),
-                        'ar_tokens' => $nameAr !== '' ? $this->computeContentTokens($this->normalizeCacheText($nameAr)) : [],
-                        'ar_numbers' => $nameAr !== '' ? $this->computeContentNumbers($this->normalizeCacheText($nameAr)) : [],
-                        'en_tokens' => $nameEn !== '' ? $this->computeContentTokens($nameEn) : [],
-                        'en_numbers' => $nameEn !== '' ? $this->computeContentNumbers($nameEn) : [],
                         'best_offer' => [
                             'id' => (int) $row->offer_id,
                             'price' => (float) $row->offer_price,
@@ -946,15 +960,15 @@ class ClientPlatformCompareController extends Controller
     /**
      * تحميل منتجات ملف مرفوع مع أفضل عرض لكل منتج (وضع 2).
      *
-     * @return array<int, array{id:int, name_ar:string|null, name_en:string|null, code:string|null, normalized_name:string|null, tokens:array, numbers:array, ar_tokens:array, ar_numbers:array, en_tokens:array, en_numbers:array, best_offer: array{id:int, price:float, discount:float, supplier_name:string|null}|null}>
+     * @return array<int, array{id:int, name_ar:string|null, name_en:string|null, code:string|null, normalized_name:string|null, tokens:array, numbers:array, best_offer: array{id:int, price:float, discount:float, supplier_name:string|null}|null}>
      */
     private function loadUploadCache(int $uploadId): array
     {
         $startMs = microtime(true);
 
-        $cacheKey = "upload_compare_cache_v3_{$uploadId}";
+        $cacheKey = CompareCache::uploadKey($uploadId);
 
-        $products = SafeCache::remember($cacheKey, 60 * 60, function () use ($uploadId): array {
+        $products = SafeCache::rememberWithStale($cacheKey, 60 * 60, 6 * 60 * 60, function () use ($uploadId): array {
             $rows = DB::table('products')
                 ->join('offers', function ($join) use ($uploadId) {
                     $join->on('offers.product_id', '=', 'products.id')
@@ -967,7 +981,6 @@ class ClientPlatformCompareController extends Controller
                     'products.name_en',
                     'products.code',
                     'products.normalized_name',
-                    'products.phonetic_key',
                     'offers.id as offer_id',
                     'offers.price as offer_price',
                     'offers.discount as offer_discount',
@@ -976,7 +989,7 @@ class ClientPlatformCompareController extends Controller
                 ->orderBy('products.id')
                 ->orderBy('offers.discount', 'desc')
                 ->orderBy('offers.price')
-                ->get();
+                ->cursor();
 
             $productsById = [];
 
@@ -985,8 +998,6 @@ class ClientPlatformCompareController extends Controller
 
                 if (! isset($productsById[$pid])) {
                     $normName = (string) ($row->normalized_name ?? '');
-                    $nameAr = (string) ($row->name_ar ?? '');
-                    $nameEn = (string) ($row->name_en ?? '');
 
                     $productsById[$pid] = [
                         'id' => $pid,
@@ -994,13 +1005,8 @@ class ClientPlatformCompareController extends Controller
                         'name_en' => $row->name_en,
                         'code' => $row->code,
                         'normalized_name' => $row->normalized_name,
-                        'phonetic_key' => $row->phonetic_key,
                         'tokens' => $this->computeContentTokens($normName),
                         'numbers' => $this->computeContentNumbers($normName),
-                        'ar_tokens' => $nameAr !== '' ? $this->computeContentTokens($this->normalizeCacheText($nameAr)) : [],
-                        'ar_numbers' => $nameAr !== '' ? $this->computeContentNumbers($this->normalizeCacheText($nameAr)) : [],
-                        'en_tokens' => $nameEn !== '' ? $this->computeContentTokens($nameEn) : [],
-                        'en_numbers' => $nameEn !== '' ? $this->computeContentNumbers($nameEn) : [],
                         'best_offer' => [
                             'id' => (int) $row->offer_id,
                             'price' => (float) $row->offer_price,
@@ -1081,17 +1087,6 @@ class ClientPlatformCompareController extends Controller
         return $matches[0];
     }
 
-    private function normalizeCacheText(string $text): string
-    {
-        $normalized = mb_strtolower(trim($text));
-        $normalized = str_replace(['أ', 'إ', 'آ', 'ٱ'], 'ا', $normalized);
-        $normalized = str_replace(['ى', 'ئ', 'ة', 'ؤ', 'ء'], ['ي', 'ي', 'ه', 'و', ''], $normalized);
-        $normalized = preg_replace('/[^\p{L}\p{N}\s]/u', ' ', $normalized) ?? $normalized;
-        $normalized = preg_replace('/\s+/u', ' ', $normalized) ?? $normalized;
-
-        return trim($normalized);
-    }
-
     /**
      * دمج أعلى خصم عبر جميع المنتجات المتشابهة في اسم الدواء + الجرعة.
      *
@@ -1170,6 +1165,6 @@ class ClientPlatformCompareController extends Controller
 
         $firstNumber = $numbers[0] ?? '';
 
-        return $firstWord . ($firstNumber !== '' ? '|' . $firstNumber : '');
+        return $firstWord.($firstNumber !== '' ? '|'.$firstNumber : '');
     }
 }

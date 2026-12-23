@@ -5,8 +5,12 @@ namespace Tests\Feature;
 use App\Models\Offer;
 use App\Models\Product;
 use App\Models\Supplier;
+use App\Models\Upload;
+use App\Support\CompareCache;
+use App\Support\SearchCache;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Cache;
 use Tests\TestCase;
 
 class OfferPruneTest extends TestCase
@@ -32,6 +36,39 @@ class OfferPruneTest extends TestCase
 
         $this->assertDatabaseMissing('offers', ['id' => $expired->id]);
         $this->assertDatabaseHas('offers', ['id' => $active->id]);
+    }
+
+    public function test_prune_invalidates_platform_upload_and_search_caches(): void
+    {
+        [$expired] = $this->createOffers();
+
+        $upload = Upload::query()->create([
+            'supplier_id' => $expired->supplier_id,
+            'file_path' => 'uploads/test/file.xlsx',
+            'column_map' => [],
+            'status' => 'done',
+            'finished_at' => now(),
+        ]);
+
+        $expired->update(['upload_id' => $upload->id]);
+
+        $platformKey = CompareCache::platformKey();
+        $uploadKey = CompareCache::uploadKey($upload->id);
+
+        Cache::put($platformKey, ['old'], 3600);
+        Cache::put($platformKey.':stale', ['old'], 3600);
+        Cache::put($uploadKey, ['old'], 3600);
+        Cache::put($uploadKey.':stale', ['old'], 3600);
+
+        $version = SearchCache::version();
+
+        Artisan::call('offers:prune-expired', ['--chunk' => 100]);
+
+        $this->assertNull(Cache::get($platformKey));
+        $this->assertNull(Cache::get($platformKey.':stale'));
+        $this->assertNull(Cache::get($uploadKey));
+        $this->assertNull(Cache::get($uploadKey.':stale'));
+        $this->assertSame($version + 1, SearchCache::version());
     }
 
     /**

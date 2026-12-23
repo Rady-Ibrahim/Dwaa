@@ -2,13 +2,16 @@
 
 namespace Tests\Feature;
 
-use App\Models\Upload;
 use App\Models\Supplier;
+use App\Models\Upload;
 use App\Services\UploadService;
+use App\Support\CompareCache;
+use App\Support\SearchCache;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Bus;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
 
@@ -92,5 +95,31 @@ class UploadsPruneTest extends TestCase
 
         $this->assertTrue(Storage::disk('local')->exists($recentPath));
         $this->assertNotNull(Upload::query()->find($recent->id));
+    }
+
+    public function test_prune_old_command_invalidates_upload_and_search_caches(): void
+    {
+        Storage::fake('local');
+
+        $supplier = Supplier::factory()->create();
+        $upload = Upload::query()->create([
+            'supplier_id' => $supplier->id,
+            'file_path' => 'uploads/old/file.xlsx',
+            'status' => 'done',
+            'column_map' => [],
+            'finished_at' => now()->subDays(40),
+        ]);
+
+        $uploadKey = CompareCache::uploadKey($upload->id);
+        Cache::put($uploadKey, ['old'], 3600);
+        Cache::put($uploadKey.':stale', ['old'], 3600);
+
+        $version = SearchCache::version();
+
+        Artisan::call('uploads:prune-old', ['--days' => 30]);
+
+        $this->assertNull(Cache::get($uploadKey));
+        $this->assertNull(Cache::get($uploadKey.':stale'));
+        $this->assertSame($version + 1, SearchCache::version());
     }
 }

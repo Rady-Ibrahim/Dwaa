@@ -5,8 +5,10 @@ use App\Http\Middleware\ClientAuth;
 use App\Http\Middleware\EnsureRole;
 use App\Http\Middleware\IsActiveUser;
 use App\Http\Middleware\MergeUnlabeledJsonBody;
+use App\Http\Middleware\RetryTransientDatabase;
 use App\Http\Middleware\SubscriptionValid;
 use App\Http\Middleware\UpdateTokenLastUsedAt;
+use App\Support\DatabaseError;
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Database\QueryException;
@@ -27,6 +29,8 @@ return Application::configure(basePath: dirname(__DIR__))
         health: '/up',
     )
     ->withMiddleware(function (Middleware $middleware) {
+        $middleware->prepend(RetryTransientDatabase::class);
+
         $middleware->api(prepend: [
             MergeUnlabeledJsonBody::class,
         ]);
@@ -93,6 +97,44 @@ return Application::configure(basePath: dirname(__DIR__))
                 default => 'تعذر إكمال الطلب.',
             };
         };
+
+        $transientDbCode = fn (Throwable $e): ?int => DatabaseError::transientCode($e);
+
+        $exceptions->reportable(function (Throwable $e) use ($transientDbCode, $requestContext) {
+            $code = $transientDbCode($e);
+
+            if ($code === null) {
+                return;
+            }
+
+            try {
+                Log::warning('db_connection_transient', array_merge([
+                    'mysql_error_code' => $code,
+                    'message' => $e->getMessage(),
+                ], $requestContext()));
+            } catch (Throwable) {
+            }
+
+            return false;
+        });
+
+        $exceptions->renderable(function (Throwable $e, Request $request) use ($transientDbCode) {
+            if ($transientDbCode($e) === null) {
+                return null;
+            }
+
+            $message = 'الخدمة غير متاحة مؤقتاً. يرجى المحاولة لاحقاً.';
+
+            if ($request->is('api/*') || $request->expectsJson()) {
+                return response()
+                    ->json(['status' => 'error', 'message' => $message], 503)
+                    ->header('Retry-After', '3');
+            }
+
+            return response()
+                ->view('errors.safe', ['message' => $message], 503)
+                ->header('Retry-After', '3');
+        });
 
         $reportPrivilegeError = function (QueryException $e, int $code) use ($requestContext) {
             $connection = $e->getConnectionName();

@@ -363,13 +363,39 @@ class PlatformCompareService
     private function buildProductData(array|object $product): array
     {
         if (is_array($product)) {
+            $arTokens = $product['ar_tokens'] ?? null;
+            $arNumbers = $product['ar_numbers'] ?? null;
+
+            if ($arTokens === null) {
+                $nameAr = (string) ($product['name_ar'] ?? '');
+                $prepared = $nameAr !== ''
+                    ? $this->prepareName($this->normalizeQuery($nameAr))
+                    : ['tokens' => [], 'numbers' => []];
+
+                $arTokens = $prepared['tokens'];
+                $arNumbers = $prepared['numbers'];
+            }
+
+            $enTokens = $product['en_tokens'] ?? null;
+            $enNumbers = $product['en_numbers'] ?? null;
+
+            if ($enTokens === null) {
+                $nameEn = (string) ($product['name_en'] ?? '');
+                $prepared = $nameEn !== ''
+                    ? $this->prepareName($nameEn)
+                    : ['tokens' => [], 'numbers' => []];
+
+                $enTokens = $prepared['tokens'];
+                $enNumbers = $prepared['numbers'];
+            }
+
             return [
                 'norm_tokens' => $product['tokens'] ?? [],
                 'norm_numbers' => $product['numbers'] ?? [],
-                'ar_tokens' => $product['ar_tokens'] ?? [],
-                'ar_numbers' => $product['ar_numbers'] ?? [],
-                'en_tokens' => $product['en_tokens'] ?? [],
-                'en_numbers' => $product['en_numbers'] ?? [],
+                'ar_tokens' => $arTokens,
+                'ar_numbers' => $arNumbers ?? [],
+                'en_tokens' => $enTokens,
+                'en_numbers' => $enNumbers ?? [],
             ];
         }
 

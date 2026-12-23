@@ -10,8 +10,7 @@ use App\Services\NormalizerService;
 use App\Services\RankingService;
 use App\Services\SupplierOfferProductResolver;
 use App\Services\XlsxSanitizer;
-use App\Support\SafeCache;
-use App\Support\SearchCache;
+use App\Support\CompareCache;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Database\QueryException;
@@ -75,9 +74,7 @@ class ProcessUploadJob implements ShouldQueue
             $sanitizer->cleanup($path);
         }
 
-        SafeCache::forget('platform_compare_products_cache_v3');
-        SafeCache::forget("upload_compare_cache_v3_{$this->upload->id}");
-        SearchCache::invalidate();
+        CompareCache::invalidateAfterBulkCleanup([$this->upload->id]);
 
         $rankingService->recalculateForSupplier($this->upload->supplier_id);
     }
@@ -369,7 +366,7 @@ class ProcessUploadJob implements ShouldQueue
         $message = trim(mb_convert_encoding($message, 'UTF-8', 'UTF-8'));
         $message = mb_substr($message !== '' ? $message : 'خطأ غير معروف أثناء معالجة الملف.', 0, 1000);
 
-        SafeCache::forget("upload_compare_cache_v3_{$this->upload->id}");
+        CompareCache::invalidateUpload($this->upload->id);
 
         try {
             $this->upload->update([

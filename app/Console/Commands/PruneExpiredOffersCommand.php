@@ -3,6 +3,7 @@
 namespace App\Console\Commands;
 
 use App\Models\Offer;
+use App\Support\CompareCache;
 use Illuminate\Console\Command;
 
 class PruneExpiredOffersCommand extends Command
@@ -37,9 +38,16 @@ class PruneExpiredOffersCommand extends Command
         }
 
         $total = 0;
+        $uploadIds = [];
 
-        $query->chunkById($chunk, function ($offers) use (&$total, $delete, $action, $sleepMs) {
+        $query->chunkById($chunk, function ($offers) use (&$total, &$uploadIds, $delete, $action, $sleepMs) {
             $ids = $offers->modelKeys();
+
+            foreach ($offers as $offer) {
+                if ($offer->upload_id !== null) {
+                    $uploadIds[(int) $offer->upload_id] = true;
+                }
+            }
 
             if ($delete) {
                 Offer::query()->whereKey($ids)->delete();
@@ -57,6 +65,10 @@ class PruneExpiredOffersCommand extends Command
                 usleep($sleepMs * 1000);
             }
         });
+
+        if ($total > 0) {
+            CompareCache::invalidateAfterBulkCleanup(array_keys($uploadIds));
+        }
 
         $this->info("Done. {$action} {$total} expired offers.");
 

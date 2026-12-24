@@ -7,6 +7,7 @@ use App\Http\Controllers\Controller;
 use App\Models\User;
 use App\Models\UserDevice;
 use App\Support\PersonalAccessTokenSchema;
+use App\Support\RequestContext;
 use App\Support\SafeCache;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Crypt;
@@ -55,11 +56,14 @@ class AuthController extends Controller
 
     public function login(Request $request)
     {
-        Log::debug('API login attempt', [
-            'phone' => $request->input('phone'),
-            'device_name' => $request->input('device_name'),
-            'path' => $request->path(),
-        ]);
+        if (config('logging.auth_debug', false)) {
+            Log::info('API login attempt', [
+                'request_id' => RequestContext::id(),
+                'phone' => $request->input('phone'),
+                'device_name' => $request->input('device_name'),
+                'path' => $request->path(),
+            ]);
+        }
 
         $data = $request->validate([
             'phone' => ['required', 'string'],
@@ -73,6 +77,7 @@ class AuthController extends Controller
 
         if (! $user || ! Hash::check($data['password'], $user->password)) {
             Log::warning('API login failed', [
+                'request_id' => RequestContext::id(),
                 'phone' => $data['phone'],
                 'reason' => 'invalid_credentials',
             ]);
@@ -83,6 +88,7 @@ class AuthController extends Controller
 
         if (! $user->isClient()) {
             Log::warning('API login blocked', [
+                'request_id' => RequestContext::id(),
                 'phone' => $data['phone'],
                 'reason' => 'non_client_role',
                 'role' => $user->role,
@@ -147,6 +153,7 @@ class AuthController extends Controller
                         SafeCache::put($logKey, true, 300);
 
                         Log::warning('Login blocked — max registered devices reached', [
+                            'request_id' => RequestContext::id(),
                             'user_id' => $lockedUser->id,
                             'phone' => $data['phone'],
                             'registered_devices' => $registeredCount,
@@ -182,8 +189,9 @@ class AuthController extends Controller
             return [$existingDevice, $newAccessToken, $isNewDevice];
         });
 
-        if ($isNewDevice) {
-            Log::debug('New device registered', [
+        if ($isNewDevice && config('logging.auth_debug', false)) {
+            Log::info('New device registered', [
+                'request_id' => RequestContext::id(),
                 'user_id' => $user->id,
                 'device_id' => $existingDevice->id,
                 'fingerprint' => $fingerprint,
@@ -193,13 +201,16 @@ class AuthController extends Controller
 
         $token = $newAccessToken->plainTextToken;
 
-        Log::debug('API login successful', [
-            'phone' => $data['phone'],
-            'user_id' => $user->id,
-            'device_id' => $existingDevice->id,
-            'device_name' => $deviceName,
-            'token_id' => $newAccessToken->accessToken->id,
-        ]);
+        if (config('logging.auth_debug', false)) {
+            Log::info('API login successful', [
+                'request_id' => RequestContext::id(),
+                'phone' => $data['phone'],
+                'user_id' => $user->id,
+                'device_id' => $existingDevice->id,
+                'device_name' => $deviceName,
+                'token_id' => $newAccessToken->accessToken->id,
+            ]);
+        }
 
         $response = response()->json([
             'token' => $token,
@@ -312,12 +323,15 @@ class AuthController extends Controller
             return response()->json(['message' => 'غير مصرح'], Response::HTTP_UNAUTHORIZED);
         }
 
-        Log::debug('API token refreshed', [
-            'user_id' => $user->id,
-            'device' => $name,
-            'token_id' => $refreshed['id'],
-            'previous_token_id' => $current->id,
-        ]);
+        if (config('logging.auth_debug', false)) {
+            Log::info('API token refreshed', [
+                'request_id' => RequestContext::id(),
+                'user_id' => $user->id,
+                'device' => $name,
+                'token_id' => $refreshed['id'],
+                'previous_token_id' => $current->id,
+            ]);
+        }
 
         return response()
             ->json(['token' => $refreshed['token']])

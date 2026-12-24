@@ -49,7 +49,7 @@ class UploadsPruneTest extends TestCase
         $service = app(UploadService::class);
 
         $file = UploadedFile::fake()->create('new.xlsx');
-        $newUpload = $service->storeUpload($supplier->id, $file, []);
+        $newUpload = $service->storeUpload($supplier->id, $file, ['name' => 'A', 'price' => 'B']);
 
         // old physical file should be deleted
         $this->assertFalse(Storage::disk('local')->exists($oldPath));

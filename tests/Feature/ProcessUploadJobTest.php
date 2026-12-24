@@ -135,6 +135,67 @@ class ProcessUploadJobTest extends TestCase
         $this->assertStringNotContainsString('1142', (string) $upload->error_msg);
     }
 
+    public function test_corrupt_file_marks_upload_failed_without_throwing(): void
+    {
+        Storage::fake('local');
+
+        $supplier = Supplier::factory()->create();
+        $path = 'uploads/corrupt.xlsx';
+        Storage::disk('local')->put($path, "\x00\x01\x02\x03".str_repeat("\xFF", 512));
+
+        $upload = Upload::query()->create([
+            'supplier_id' => $supplier->id,
+            'file_path' => $path,
+            'original_name' => 'corrupt.xlsx',
+            'column_map' => ['name' => 0, 'price' => 1],
+            'status' => 'pending',
+        ]);
+
+        (new ProcessUploadJob($upload))->handle(
+            app(NormalizerService::class),
+            app(SupplierOfferProductResolver::class),
+            app(RankingService::class),
+            app(XlsxSanitizer::class),
+        );
+
+        $upload->refresh();
+
+        $this->assertSame('failed', $upload->status);
+        $this->assertStringContainsString('تعذر قراءة الملف', (string) $upload->error_msg);
+    }
+
+    public function test_missing_headers_marks_auto_detect_upload_failed(): void
+    {
+        Storage::fake('local');
+
+        $supplier = Supplier::factory()->create();
+        $path = 'uploads/no-headers.xlsx';
+        Storage::disk('local')->put($path, $this->xlsxContents([
+            ['غير معروف', 'قيمة أخرى'],
+            ['صنف', 15],
+        ]));
+
+        $upload = Upload::query()->create([
+            'supplier_id' => $supplier->id,
+            'file_path' => $path,
+            'original_name' => 'no-headers.xlsx',
+            'column_map' => [],
+            'status' => 'pending',
+        ]);
+
+        (new ProcessUploadJob($upload))->handle(
+            app(NormalizerService::class),
+            app(SupplierOfferProductResolver::class),
+            app(RankingService::class),
+            app(XlsxSanitizer::class),
+        );
+
+        $upload->refresh();
+
+        $this->assertSame('failed', $upload->status);
+        $this->assertStringContainsString('تعذر اكتشاف أعمدة', (string) $upload->error_msg);
+    }
+
     private function xlsxContents(array $rows): string
     {
         $spreadsheet = new Spreadsheet;

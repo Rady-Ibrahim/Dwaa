@@ -23,14 +23,21 @@ return [
     | Transient Connection Retry
     |--------------------------------------------------------------------------
     |
-    | When enabled, idempotent requests (GET/HEAD) will retry once after a
-    | transient MySQL connection failure (2002/2003/1040/1203). Keep this
-    | disabled until switching to the Unix socket and moving sessions/cache
-    | off the database has been verified on shared hosting.
+    | When enabled, idempotent requests (GET/HEAD) retry a bounded number of
+    | times after a transient MySQL connection failure (2002/2003/1040/1203)
+    | with exponential backoff and jitter. Mutations are never replayed.
     |
     */
 
     'retry_on_transient' => (bool) env('DB_RETRY_ON_TRANSIENT', false),
+
+    'retry_max_attempts' => (int) env('DB_RETRY_MAX_ATTEMPTS', 2),
+
+    'retry_base_delay_ms' => (int) env('DB_RETRY_BASE_DELAY_MS', 200),
+
+    'retry_max_delay_ms' => (int) env('DB_RETRY_MAX_DELAY_MS', 1500),
+
+    'retry_after_seconds' => (int) env('DB_RETRY_AFTER_SECONDS', 3),
 
     /*
     |--------------------------------------------------------------------------

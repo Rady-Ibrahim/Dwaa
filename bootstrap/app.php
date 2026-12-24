@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Middleware\AssignRequestId;
 use App\Http\Middleware\Authenticate;
 use App\Http\Middleware\ClientAuth;
 use App\Http\Middleware\EnsureRole;
@@ -9,12 +10,14 @@ use App\Http\Middleware\RetryTransientDatabase;
 use App\Http\Middleware\SubscriptionValid;
 use App\Http\Middleware\UpdateTokenLastUsedAt;
 use App\Support\DatabaseError;
+use App\Support\RequestContext;
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
+use Illuminate\Http\Exceptions\ThrottleRequestsException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -30,6 +33,7 @@ return Application::configure(basePath: dirname(__DIR__))
     )
     ->withMiddleware(function (Middleware $middleware) {
         $middleware->prepend(RetryTransientDatabase::class);
+        $middleware->prepend(AssignRequestId::class);
 
         $middleware->api(prepend: [
             MergeUnlabeledJsonBody::class,
@@ -55,6 +59,7 @@ return Application::configure(basePath: dirname(__DIR__))
             $request = request();
 
             return [
+                'request_id' => RequestContext::id(),
                 'app_host' => gethostname(),
                 'client_ip' => $request?->ip(),
                 'request_method' => $request?->method(),
@@ -197,6 +202,17 @@ return Application::configure(basePath: dirname(__DIR__))
             }
 
             return false;
+        });
+
+        $exceptions->renderable(function (ThrottleRequestsException $e, Request $request) {
+            if (! ($request->is('api/*') || $request->expectsJson())) {
+                return null;
+            }
+
+            return response()->json([
+                'status' => 'error',
+                'message' => 'محاولات كثيرة، يرجى المحاولة لاحقاً.',
+            ], 429, $e->getHeaders());
         });
 
         $exceptions->renderable(function (Throwable $e, Request $request) use ($safeStatus, $safeMessage, $utf8) {

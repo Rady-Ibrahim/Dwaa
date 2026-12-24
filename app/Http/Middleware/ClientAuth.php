@@ -3,6 +3,7 @@
 namespace App\Http\Middleware;
 
 use App\Models\User;
+use App\Support\RequestContext;
 use App\Support\TokenUsage;
 use Closure;
 use Illuminate\Http\Request;
@@ -42,17 +43,23 @@ class ClientAuth
             ? explode('|', $token, 2)[0]
             : null;
 
-        Log::debug('ClientAuth middleware check', [
-            'path' => $request->path(),
-            'has_token' => $token ? true : false,
-            'token_id' => $tokenId,
-            'has_cookie_header' => (bool) $rawCookieHeader,
-        ]);
+        if (config('logging.auth_debug', false)) {
+            Log::info('ClientAuth middleware check', [
+                'request_id' => RequestContext::id(),
+                'path' => $request->path(),
+                'has_token' => $token !== null,
+                'token_id' => $tokenId,
+                'has_cookie_header' => (bool) $rawCookieHeader,
+            ]);
+        }
 
         if (! $token) {
-            Log::debug('ClientAuth redirecting to login because token missing', [
-                'path' => $request->path(),
-            ]);
+            if (config('logging.auth_debug', false)) {
+                Log::info('ClientAuth redirecting to login because token missing', [
+                    'request_id' => RequestContext::id(),
+                    'path' => $request->path(),
+                ]);
+            }
 
             return redirect()->route('client.login');
         }
@@ -62,9 +69,13 @@ class ClientAuth
         $expired = $accessToken?->expires_at?->isPast() ?? false;
 
         if (! $accessToken || $expired || ! $tokenable instanceof User || ! $tokenable->isClient()) {
-            Log::debug('ClientAuth redirecting to login because token invalid', [
-                'path' => $request->path(),
-            ]);
+            if (config('logging.auth_debug', false)) {
+                Log::info('ClientAuth redirecting to login because token invalid', [
+                    'request_id' => RequestContext::id(),
+                    'path' => $request->path(),
+                    'token_id' => $tokenId,
+                ]);
+            }
 
             return redirect()->route('client.login')->withCookie(cookie()->forget('client_token'));
         }

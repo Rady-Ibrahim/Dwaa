@@ -29,6 +29,8 @@ class Offer extends Model
     private static function invalidatePlatformCache(): void
     {
         CompareCache::invalidatePlatform();
+        CompareCache::invalidateSearch();
+        CompareCache::invalidateCatalog();
     }
 
     protected function casts(): array

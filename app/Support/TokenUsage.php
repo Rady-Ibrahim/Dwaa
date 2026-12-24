@@ -26,6 +26,7 @@ final class TokenUsage
             $token->forceFill(['last_used_at' => now()])->saveQuietly();
         } catch (\Throwable $e) {
             Log::warning('Unable to update token last_used_at', [
+                'request_id' => \App\Support\RequestContext::id(),
                 'token_id' => $token->getKey(),
                 'message' => $e->getMessage(),
             ]);

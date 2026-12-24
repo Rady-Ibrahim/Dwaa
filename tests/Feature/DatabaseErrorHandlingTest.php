@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Http\Middleware\RetryTransientDatabase;
 use App\Jobs\ProcessUploadJob;
 use App\Models\User;
 use App\Support\PersonalAccessTokenSchema;
@@ -9,7 +10,9 @@ use App\Support\SafeCache;
 use App\Support\SearchCache;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Schema;
@@ -289,6 +292,122 @@ class DatabaseErrorHandlingTest extends TestCase
 
         $this->assertNull(SafeCache::get('test:pcache3'));
         $this->assertNull(SafeCache::get('test:pcache3:stale'));
+    }
+
+    public function test_retry_middleware_retries_get_within_budget_and_succeeds(): void
+    {
+        config([
+            'database.retry_on_transient' => true,
+            'database.retry_max_attempts' => 3,
+            'database.retry_base_delay_ms' => 1,
+            'database.retry_max_delay_ms' => 1,
+        ]);
+
+        DB::shouldReceive('disconnect')->andReturnNull();
+        DB::shouldReceive('reconnect')->andReturnNull();
+
+        $attempts = 0;
+        $middleware = new RetryTransientDatabase;
+        $request = Request::create('/api/retry-success', 'GET');
+
+        $response = $middleware->handle($request, function () use (&$attempts) {
+            $attempts++;
+
+            if ($attempts < 3) {
+                throw $this->transientQueryException();
+            }
+
+            return response()->json(['ok' => true]);
+        });
+
+        $this->assertSame(200, $response->getStatusCode());
+        $this->assertSame(['ok' => true], json_decode($response->getContent(), true));
+        $this->assertSame(3, $attempts);
+    }
+
+    public function test_retry_middleware_returns_503_after_exhausting_budget(): void
+    {
+        config([
+            'database.retry_on_transient' => true,
+            'database.retry_max_attempts' => 2,
+            'database.retry_base_delay_ms' => 1,
+            'database.retry_max_delay_ms' => 1,
+        ]);
+
+        DB::shouldReceive('disconnect')->andReturnNull();
+        DB::shouldReceive('reconnect')->andReturnNull();
+
+        Log::spy();
+
+        $attempts = 0;
+        $middleware = new RetryTransientDatabase;
+        $request = Request::create('/api/retry-exhausted', 'GET');
+        app()->instance('request', $request);
+
+        $response = $middleware->handle($request, function () use (&$attempts) {
+            $attempts++;
+            throw $this->transientQueryException();
+        });
+
+        $this->assertSame(503, $response->getStatusCode());
+        $this->assertSame('3', $response->headers->get('Retry-After'));
+        $this->assertSame(2, $attempts);
+
+        Log::shouldHaveReceived('warning')
+            ->with('db_connection_retries_exhausted', Mockery::on(
+                fn (array $context) => ($context['mysql_error_code'] ?? null) === 2002
+                    && ($context['attempts'] ?? null) === 2
+                    && ! empty($context['request_id'])
+            ));
+    }
+
+    public function test_retry_middleware_does_not_replay_mutations(): void
+    {
+        config([
+            'database.retry_on_transient' => true,
+            'database.retry_max_attempts' => 3,
+            'database.retry_base_delay_ms' => 1,
+            'database.retry_max_delay_ms' => 1,
+        ]);
+
+        $attempts = 0;
+        $middleware = new RetryTransientDatabase;
+        $request = Request::create('/api/retry-post', 'POST');
+
+        try {
+            $middleware->handle($request, function () use (&$attempts) {
+                $attempts++;
+                throw $this->transientQueryException();
+            });
+            $this->fail('Expected QueryException to bubble up for mutations.');
+        } catch (QueryException) {
+        }
+
+        $this->assertSame(1, $attempts);
+    }
+
+    public function test_request_id_is_generated_or_echoed_from_incoming_header(): void
+    {
+        $this->getJson('/api/me', ['X-Request-Id' => 'client-request-123'])
+            ->assertUnauthorized()
+            ->assertHeader('X-Request-Id', 'client-request-123');
+
+        $generated = $this->getJson('/api/me')
+            ->assertUnauthorized()
+            ->headers->get('X-Request-Id');
+
+        $this->assertNotEmpty($generated);
+        $this->assertNotSame('client-request-123', $generated);
+    }
+
+    private function transientQueryException(): QueryException
+    {
+        $pdo = new PDOException(
+            "SQLSTATE[HY000]: General error: 2002 Connection refused to 'localhost'"
+        );
+        $pdo->errorInfo = ['HY000', 2002, 'Connection refused'];
+
+        return new QueryException('mysql', 'SELECT 1', [], $pdo);
     }
 
     private function mockThrowingCache(): void

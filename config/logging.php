@@ -22,6 +22,18 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Auth Debug Logging
+    |--------------------------------------------------------------------------
+    |
+    | Routine auth/refresh diagnostics are gated behind this flag. Keep it
+    | disabled in production to avoid disk I/O from noisy token traffic.
+    |
+    */
+
+    'auth_debug' => (bool) env('LOG_AUTH_DEBUG', false),
+
+    /*
+    |--------------------------------------------------------------------------
     | Deprecations Log Channel
     |--------------------------------------------------------------------------
     |

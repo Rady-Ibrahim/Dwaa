@@ -115,7 +115,9 @@ class NormalizerService
                 }
                 $out = $tr->transliterate($text);
 
-                return is_string($out) ? $out : $text;
+                if (is_string($out) && $out !== '' && preg_match('/[\x{0600}-\x{06FF}]/u', $out) !== 1) {
+                    return $out;
+                }
             } catch (\Throwable) {
                 // fall through
             }

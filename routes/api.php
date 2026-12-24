@@ -22,7 +22,7 @@ use App\Http\Controllers\Api\SearchController;
 use App\Http\Controllers\Api\SuppliersTodayController;
 use Illuminate\Support\Facades\Route;
 
-Route::post('/login', [AuthController::class, 'login'])->middleware('throttle:login');
+Route::post('/login', [AuthController::class, 'login'])->middleware('throttle:api/login');
 
 Route::middleware(['auth:sanctum', 'token.usage'])->group(function () {
     Route::post('/logout', [AuthController::class, 'logout']);
@@ -38,7 +38,7 @@ Route::middleware(['auth:sanctum', 'token.usage'])->group(function () {
     });
 
     Route::middleware(['is_active', 'role:client', 'subscription_valid'])->group(function () {
-        Route::get('/search', [SearchController::class, 'index']);
+        Route::get('/search', [SearchController::class, 'index'])->middleware('throttle:api/search');
         Route::post('/search/from-excel', ClientExcelSearchController::class);
         Route::get('/favorites', [FavoriteController::class, 'index']);
         Route::post('/favorites', [FavoriteController::class, 'store']);
@@ -56,7 +56,7 @@ Route::middleware(['auth:sanctum', 'token.usage'])->group(function () {
         Route::get('/saved-comparisons/{saved_comparison}/export', [SavedComparisonController::class, 'export']);
         Route::delete('/saved-comparisons/{saved_comparison}', [SavedComparisonController::class, 'destroy']);
 
-        Route::get('/products', [ClientProductsController::class, 'index']);
+        Route::get('/products', [ClientProductsController::class, 'index'])->middleware('throttle:api/products');
 
         Route::get('/ranking', [RankingController::class, 'index']);
         Route::post('/ranking/refresh', [RankingController::class, 'refresh']);

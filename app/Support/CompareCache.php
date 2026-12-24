@@ -40,10 +40,16 @@ final class CompareCache
         SearchCache::invalidate();
     }
 
+    public static function invalidateCatalog(): void
+    {
+        CatalogCache::invalidate();
+    }
+
     public static function invalidateAfterBulkCleanup(iterable $uploadIds = []): void
     {
         self::invalidatePlatform();
         self::invalidateUploads($uploadIds);
         self::invalidateSearch();
+        self::invalidateCatalog();
     }
 }

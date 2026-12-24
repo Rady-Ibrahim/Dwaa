@@ -30,6 +30,8 @@ class Product extends Model
     private static function invalidatePlatformCache(): void
     {
         CompareCache::invalidatePlatform();
+        CompareCache::invalidateSearch();
+        CompareCache::invalidateCatalog();
     }
 
     public function supplier(): BelongsTo

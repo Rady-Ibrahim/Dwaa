@@ -33,11 +33,13 @@ class SearchController extends Controller
             'price' => $filters['price'],
             'date_filter' => $filters['date_filter'],
         ]));
-        $ttl = $hasFilters ? now()->addMinutes(2) : now()->addMinutes(10);
+        $ttlSeconds = $hasFilters
+            ? max(1, (int) config('catalog.search_filtered_cache_ttl_seconds', 30))
+            : max(1, (int) config('catalog.search_cache_ttl_seconds', 45));
 
         $searchResult = SafeCache::remember(
             $cacheKey,
-            $ttl,
+            now()->addSeconds($ttlSeconds),
             fn () => $this->searchService->search(
                 $request->user(),
                 $data['q'],

@@ -225,6 +225,83 @@ class TokenLifecycleTest extends TestCase
         ]);
     }
 
+    public function test_revoke_token_command_supports_dry_run_token_ids_and_user_filter(): void
+    {
+        $user = User::factory()->create([
+            'role' => User::ROLE_CLIENT,
+            'is_active' => true,
+            'subscription_expires_at' => now()->addYear(),
+        ]);
+        $other = User::factory()->create([
+            'role' => User::ROLE_CLIENT,
+            'is_active' => true,
+            'subscription_expires_at' => now()->addYear(),
+        ]);
+
+        $abusive = $user->createToken('abusive-device');
+        $sibling = $user->createToken('sibling-device');
+        $unrelated = $other->createToken('other-user-device');
+
+        $this->artisan('sanctum:revoke-token', [
+            'token' => [(string) $abusive->accessToken->id],
+            '--dry-run' => true,
+        ])->expectsOutput('Would revoke 1 personal access token(s).')->assertSuccessful();
+
+        $this->assertDatabaseHas('personal_access_tokens', ['id' => $abusive->accessToken->id]);
+
+        $this->artisan('sanctum:revoke-token', [
+            'token' => [(string) $abusive->accessToken->id],
+        ])->expectsOutput('Revoked 1 personal access token(s).')->assertSuccessful();
+
+        $this->assertDatabaseMissing('personal_access_tokens', ['id' => $abusive->accessToken->id]);
+        $this->assertDatabaseHas('personal_access_tokens', ['id' => $sibling->accessToken->id]);
+        $this->assertDatabaseHas('personal_access_tokens', ['id' => $unrelated->accessToken->id]);
+
+        $this->artisan('sanctum:revoke-token', ['--user' => (string) $user->id])
+            ->expectsOutput('Revoked 1 personal access token(s).')
+            ->assertSuccessful();
+
+        $this->assertDatabaseMissing('personal_access_tokens', ['id' => $sibling->accessToken->id]);
+        $this->assertDatabaseHas('personal_access_tokens', ['id' => $unrelated->accessToken->id]);
+    }
+
+    public function test_auth_debug_logs_are_gated_and_warnings_carry_request_id(): void
+    {
+        $user = User::factory()->create([
+            'role' => User::ROLE_CLIENT,
+            'is_active' => true,
+            'subscription_expires_at' => now()->addYear(),
+        ]);
+
+        $payload = [
+            'phone' => $user->phone,
+            'password' => 'wrong-password',
+            'device_name' => 'Debug Test Phone',
+            'device_fingerprint' => 'debug-test-fingerprint',
+        ];
+
+        Log::spy();
+        config(['logging.auth_debug' => false]);
+
+        $this->postJson('/api/login', $payload)->assertStatus(422);
+
+        Log::shouldNotHaveReceived('info', ['API login attempt', Mockery::any()]);
+        Log::shouldHaveReceived('warning')
+            ->with('API login failed', Mockery::on(
+                fn (array $context) => ! empty($context['request_id'])
+            ));
+
+        Log::spy();
+        config(['logging.auth_debug' => true]);
+
+        $this->postJson('/api/login', $payload)->assertStatus(422);
+
+        Log::shouldHaveReceived('info')
+            ->with('API login attempt', Mockery::on(
+                fn (array $context) => ! empty($context['request_id'])
+            ));
+    }
+
     public function test_prune_command_deletes_only_inactive_tokens(): void
     {
         $user = User::factory()->create([

@@ -936,6 +936,8 @@
                 [MODE.UPLOADS]: 'uploads_compare',
             };
 
+            saveBtn.disabled = true;
+
             try {
                 await axios.post('/saved-comparisons', {
                     title,
@@ -945,9 +947,9 @@
                     },
                 });
                 clientNotify('تم حفظ المقارنة بنجاح', 'success');
-                saveBtn.disabled = true;
                 saveBtn.textContent = '✓ تم الحفظ';
             } catch (error) {
+                saveBtn.disabled = false;
                 const msg = error.response?.data?.message || 'فشل حفظ المقارنة';
                 clientNotify(msg, 'error');
             }

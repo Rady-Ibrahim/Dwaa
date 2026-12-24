@@ -391,6 +391,7 @@
     <script>
         let latestCompareData = null;
         let latestSavedComparisonId = null;
+        let savedComparisonInFlight = false;
         let currentPage = 1;
         const pageSize = 15;
         let filteredPairs = [];
@@ -678,22 +679,31 @@
         }
 
         async function persistComparison(showToast = true) {
-            if (!latestCompareData) return;
+            if (!latestCompareData || savedComparisonInFlight) return;
+            savedComparisonInFlight = true;
 
-            const response = await axios.post('/saved-comparisons', {
-                title: getComparisonTitle(),
-                payload: {
-                    ...latestCompareData,
-                    file_a_name: fileAInput.files?.[0]?.name || null,
-                    file_b_name: fileBInput.files?.[0]?.name || null,
-                },
-            });
+            try {
+                const response = await axios.post('/saved-comparisons', {
+                    title: getComparisonTitle(),
+                    payload: {
+                        ...latestCompareData,
+                        file_a_name: fileAInput.files?.[0]?.name || null,
+                        file_b_name: fileBInput.files?.[0]?.name || null,
+                    },
+                });
 
-            latestSavedComparisonId = response.data.id || true;
-            renderCompare(latestCompareData);
+                latestSavedComparisonId = response.data.id || true;
+                renderCompare(latestCompareData);
 
-            if (showToast) {
-                window.clientNotify('تم حفظ المقارنة', 'success');
+                if (showToast) {
+                    window.clientNotify('تم حفظ المقارنة', 'success');
+                }
+            } catch (error) {
+                if (showToast) {
+                    window.clientNotify(error.response?.data?.message || 'فشل حفظ المقارنة', 'error');
+                }
+            } finally {
+                savedComparisonInFlight = false;
             }
         }
     </script>

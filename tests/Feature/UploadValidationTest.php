@@ -5,12 +5,14 @@ namespace Tests\Feature;
 use App\Jobs\ProcessUploadJob;
 use App\Models\Supplier;
 use App\Models\Upload;
+use App\Models\User;
 use App\Services\UploadService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
+use Laravel\Sanctum\Sanctum;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
 use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
 use Tests\TestCase;
@@ -76,8 +78,38 @@ class UploadValidationTest extends TestCase
 
         $this->assertSame('pending', $upload->status);
         $this->assertSame([], $upload->column_map);
-        $this->assertFalse(Storage::disk('local')->exists($oldPath));
+        $this->assertTrue(Storage::disk('local')->exists($oldPath));
         Bus::assertDispatched(ProcessUploadJob::class, fn (ProcessUploadJob $job) => $job->upload->id === $upload->id);
+    }
+
+    public function test_api_upload_without_column_map_uses_auto_detection(): void
+    {
+        Storage::fake('local');
+        Bus::fake();
+
+        $supplier = Supplier::factory()->create();
+        $admin = User::factory()->create([
+            'role' => User::ROLE_ADMIN,
+            'is_active' => true,
+        ]);
+
+        Sanctum::actingAs($admin);
+
+        $file = UploadedFile::fake()->createWithContent('offers.xlsx', $this->xlsxContents([
+            ['اسم الصنف', 'السعر'],
+            ['باراسيتامول 500', 15],
+        ]));
+
+        $this->postJson('/api/admin/uploads', [
+            'supplier_id' => $supplier->id,
+            'file' => $file,
+        ])->assertStatus(202);
+
+        $this->assertDatabaseHas('uploads', [
+            'supplier_id' => $supplier->id,
+            'status' => 'pending',
+        ]);
+        Bus::assertDispatched(ProcessUploadJob::class);
     }
 
     public function test_manual_map_requires_name_and_price_columns(): void

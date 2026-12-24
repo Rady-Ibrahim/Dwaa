@@ -64,6 +64,7 @@ class Offer extends Model
             ->where(function (Builder $query) {
                 $query->where('expires_at', '>', now())
                     ->orWhereNull('expires_at');
-            });
+            })
+            ->whereHas('supplier', fn (Builder $query) => $query->where('is_active', true));
     }
 }

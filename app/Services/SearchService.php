@@ -29,7 +29,11 @@ class SearchService
     public function search(User $user, string $query, int $limit = 20, array $logOptions = [], array $filters = []): array
     {
         $products = $this->fetchProducts($query, $limit, $filters);
-        $hadOffers = $products->contains(fn(Product $p) => $p->offers->isNotEmpty());
+
+        $results = $products->map(fn (Product $product) => $this->formatProduct($product, $filters))
+            ->filter(fn ($product) => ! empty($product['offers']))
+            ->sortByDesc(fn ($product) => $product['summary']['highest_discount'] ?? 0)
+            ->values();
 
         $log = array_merge([
             'log' => true,
@@ -44,21 +48,17 @@ class SearchService
                 'source' => $log['source'],
                 'bulk_session_id' => $log['bulk_session_id'],
                 'query' => $query,
-                'product_id' => $products->first()?->id,
-                'results_count' => $products->count(),
-                'had_offers' => $hadOffers,
+                'product_id' => $results->first()['id'] ?? null,
+                'results_count' => $results->count(),
+                'had_offers' => $results->isNotEmpty(),
                 'meta' => $log['meta'],
             ]);
         }
 
-        $results = $products->map(fn(Product $product) => $this->formatProduct($product, $filters))
-            ->filter(fn($product) => !empty($product['offers']))
-            ->sortByDesc(fn($product) => $product['summary']['highest_discount'] ?? 0);
-
         return [
             'query' => $query,
             'count' => $results->count(),
-            'results' => $results->values()->all(),
+            'results' => $results->all(),
         ];
     }
 
@@ -91,9 +91,10 @@ class SearchService
         // Stage 2: Re-rank by secondary words and dosage matching
         $scored = $stage1->map(function (Product $product) use ($components, $query) {
             $score = $this->calculatePharmacyMatchScore($product, $components, $query);
+
             return ['product' => $product, 'score' => $score];
         })
-            ->filter(fn($entry) => $entry['score'] >= 65)
+            ->filter(fn ($entry) => $entry['score'] >= 65)
             ->sortByDesc('score')
             ->take($limit)
             ->pluck('product');
@@ -112,8 +113,8 @@ class SearchService
         // Extract dosage patterns: "10مجم", "20جرام", etc.
         $dosages = [];
         preg_match_all('/(\d+(?:\.\d+)?)\s*(مجم|ملج|جرام|جم|ج|ml|iu)/ui', $text, $matches);
-        if (!empty($matches[0])) {
-            $dosages = array_map(fn($m) => mb_strtolower($m, 'UTF-8'), $matches[0]);
+        if (! empty($matches[0])) {
+            $dosages = array_map(fn ($m) => mb_strtolower($m, 'UTF-8'), $matches[0]);
         }
 
         return [
@@ -133,20 +134,21 @@ class SearchService
         }
 
         $with = [
-            'supplier:id,name,area,phone1,phone2',
+            'supplier:id,name,area,phone1,phone2,is_active',
             'offers' => function ($q) {
                 $q->active()
                     ->orderBy('price')
-                    ->with(['supplier:id,name,area,phone1,phone2', 'upload:id,finished_at']);
+                    ->with(['supplier:id,name,area,phone1,phone2,is_active', 'upload:id,finished_at']);
             },
         ];
 
         return Product::query()
             ->where(function ($q) use ($word) {
-                $q->where('normalized_name', 'LIKE', $word . '%')
-                    ->orWhere('name_ar', 'LIKE', $word . '%')
-                    ->orWhere('name_en', 'LIKE', $word . '%');
+                $q->where('normalized_name', 'LIKE', $word.'%')
+                    ->orWhere('name_ar', 'LIKE', $word.'%')
+                    ->orWhere('name_en', 'LIKE', $word.'%');
             })
+            ->whereHas('offers', fn ($q) => $q->active())
             ->with($with)
             ->select(['id', 'supplier_id', 'name_ar', 'name_en', 'code', 'normalized_name'])
             ->limit($limit)
@@ -158,8 +160,8 @@ class SearchService
      */
     private function calculatePharmacyMatchScore(Product $product, array $components, string $queryText): float
     {
-        $product_text = mb_strtolower($product->name_ar . ' ' . $product->name_en, 'UTF-8');
-        $product_normalized = mb_strtolower((string)($product->normalized_name ?? ''), 'UTF-8');
+        $product_text = mb_strtolower($product->name_ar.' '.$product->name_en, 'UTF-8');
+        $product_normalized = mb_strtolower((string) ($product->normalized_name ?? ''), 'UTF-8');
 
         $queryWords = $components['words'];
         if ($queryWords === []) {
@@ -196,7 +198,7 @@ class SearchService
             return 0.05;
         }
 
-        if (preg_match('/\d/u', $token) && !preg_match('/\p{L}/u', $token)) {
+        if (preg_match('/\d/u', $token) && ! preg_match('/\p{L}/u', $token)) {
             return 0.10;
         }
 
@@ -218,7 +220,7 @@ class SearchService
             return false;
         }
 
-        return str_contains($normalizedProduct, $queryWords[0] . ' ' . $queryWords[1]);
+        return str_contains($normalizedProduct, $queryWords[0].' '.$queryWords[1]);
     }
 
     /**
@@ -232,7 +234,7 @@ class SearchService
 
         // Extract product dosages
         preg_match_all('/(\d+(?:\.\d+)?)\s*(مجم|ملج|جرام|جم|ج|ml|iu)/ui', $productText, $matches);
-        $product_dosages = array_map(fn($m) => mb_strtolower($m, 'UTF-8'), $matches[0] ?? []);
+        $product_dosages = array_map(fn ($m) => mb_strtolower($m, 'UTF-8'), $matches[0] ?? []);
 
         if (empty($product_dosages)) {
             return 0; // Product has no dosage or query dosage is not explicit
@@ -270,7 +272,6 @@ class SearchService
             return collect();
         }
 
-        $hasOfferFilters = isset($filters['price']) || ! empty($filters['date_filter']);
         $normalizedTrim = $this->normalizer->normalize($trim);
 
         if ($normalizedTrim === '') {
@@ -283,19 +284,15 @@ class SearchService
         // المنتجات التي لديها عرض نشط مطابق للفلتر — حتى تظهر النتائج
         // من أول 3 أحرف مثل البحث العادي بدل الحاجة لاسم المنتج كاملاً.
         $with = [
-            'supplier:id,name,area,phone1,phone2',
+            'supplier:id,name,area,phone1,phone2,is_active',
             'offers' => function ($q) {
                 $q->active()
                     ->orderBy('price')
-                    ->with(['supplier:id,name,area,phone1,phone2', 'upload:id,finished_at']);
+                    ->with(['supplier:id,name,area,phone1,phone2,is_active', 'upload:id,finished_at']);
             },
         ];
 
-        $offerFilterScope = function ($q) use ($hasOfferFilters, $filters) {
-            if (! $hasOfferFilters) {
-                return;
-            }
-
+        $offerFilterScope = function ($q) use ($filters) {
             $q->whereHas('offers', fn ($o) => $this->applyOfferFilters($o, $filters));
         };
 
@@ -360,7 +357,7 @@ class SearchService
         $queryFirstWord = $this->firstWordToken($trim);
 
         $candidates = Product::query()
-            ->where('phonetic_key', 'LIKE', $queryFold . '%')
+            ->where('phonetic_key', 'LIKE', $queryFold.'%')
             ->tap($offerFilterScope)
             ->whereNotIn('id', array_keys($seen))
             ->select(['id', 'supplier_id', 'name_ar', 'name_en', 'code', 'normalized_name'])
@@ -394,7 +391,7 @@ class SearchService
         }
 
         // Sort by prefix match score (descending) to prioritize products starting with query
-        usort($matchedCandidates, fn($a, $b) => $b['score'] <=> $a['score']);
+        usort($matchedCandidates, fn ($a, $b) => $b['score'] <=> $a['score']);
 
         $extraIds = array_slice(array_column($matchedCandidates, 'id'), 0, $needed);
 
@@ -451,7 +448,11 @@ class SearchService
     public function formatProduct(Product $product, array $filters = []): array
     {
         /** @var Collection<int, Offer> $offers */
-        $offers = $product->offers;
+        $offers = $product->offers->filter(function (Offer $offer) {
+            return $offer->is_active
+                && ($offer->expires_at === null || $offer->expires_at->isFuture())
+                && (bool) $offer->supplier?->is_active;
+        });
 
         // Apply single price filter
         if (isset($filters['price'])) {
@@ -490,13 +491,13 @@ class SearchService
             ],
             'offers' => $offers->sortByDesc('discount')->map(function ($offer) use ($lowestPrice, $highestDiscount) {
                 return [
-                    'supplier' => $offer->supplier->name,
-                    'area' => $offer->supplier->area,
-                    'supplier_phone' => $offer->supplier->phone1 ?: $offer->supplier->phone2,
+                    'supplier' => $offer->supplier?->name,
+                    'area' => $offer->supplier?->area,
+                    'supplier_phone' => $offer->supplier?->phone1 ?: $offer->supplier?->phone2,
                     'price' => (float) $offer->price,
                     'discount' => (float) $offer->discount,
                     'bonus' => $offer->bonus,
-                    'expires_at' => $offer->expires_at->toDateString(),
+                    'expires_at' => $offer->expires_at?->toDateString(),
                     'upload_date' => $offer->upload?->finished_at?->format('Y-m-d'),
                     'is_lowest_price' => (float) $offer->price === (float) $lowestPrice,
                     'is_best_discount' => (float) $offer->discount === (float) $highestDiscount,
@@ -620,7 +621,7 @@ class SearchService
         }
 
         // Check if query appears at word boundaries
-        if (preg_match('/\s' . preg_quote($normalizedQuery, '/') . '/u', ' ' . $normalizedName)) {
+        if (preg_match('/\s'.preg_quote($normalizedQuery, '/').'/u', ' '.$normalizedName)) {
             return 50;
         }
 

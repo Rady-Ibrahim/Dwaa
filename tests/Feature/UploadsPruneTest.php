@@ -19,7 +19,7 @@ class UploadsPruneTest extends TestCase
 {
     use RefreshDatabase;
 
-    public function test_store_upload_deletes_physical_old_files_but_keeps_db_records()
+    public function test_store_upload_keeps_physical_old_files_until_new_upload_completes()
     {
         Storage::fake('local');
 
@@ -51,10 +51,10 @@ class UploadsPruneTest extends TestCase
         $file = UploadedFile::fake()->create('new.xlsx');
         $newUpload = $service->storeUpload($supplier->id, $file, ['name' => 'A', 'price' => 'B']);
 
-        // old physical file should be deleted
-        $this->assertFalse(Storage::disk('local')->exists($oldPath));
+        // old physical file must remain until the replacement upload succeeds
+        $this->assertTrue(Storage::disk('local')->exists($oldPath));
 
-        // DB record should still exist
+        // DB records should still exist
         $this->assertNotNull(Upload::query()->find($old->id));
 
         // processing file should NOT be deleted

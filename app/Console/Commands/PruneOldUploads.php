@@ -18,24 +18,31 @@ class PruneOldUploads extends Command
         $days = (int) $this->option('days');
         $cutoff = now()->subDays($days);
 
-        $uploads = Upload::query()
+        $query = Upload::query()
             ->whereNotNull('finished_at')
             ->where('finished_at', '<=', $cutoff)
             ->whereNotIn('status', ['processing'])
-            ->get();
+            ->whereDoesntHave('offers', fn ($query) => $query->where('is_active', true));
 
-        $this->info('Found '.$uploads->count().' uploads to prune.');
+        $this->info('Found '.$query->count().' uploads to prune.');
 
         $deleted = 0;
         $deletedIds = [];
-        foreach ($uploads as $u) {
-            if ($u->file_path && Storage::disk('local')->exists($u->file_path)) {
-                Storage::disk('local')->delete($u->file_path);
+        $query->chunkById(100, function ($uploads) use (&$deleted, &$deletedIds) {
+            foreach ($uploads as $u) {
+                $filePath = $u->file_path;
+                $uploadId = (int) $u->id;
+
+                $u->delete();
+
+                if ($filePath && Storage::disk('local')->exists($filePath)) {
+                    Storage::disk('local')->delete($filePath);
+                }
+
+                $deletedIds[] = $uploadId;
+                $deleted++;
             }
-            $deletedIds[] = (int) $u->id;
-            $u->delete();
-            $deleted++;
-        }
+        });
 
         if ($deleted > 0) {
             CompareCache::invalidateAfterBulkCleanup($deletedIds);

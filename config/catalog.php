@@ -18,4 +18,8 @@ return [
 
     'search_filtered_cache_ttl_seconds' => (int) env('SEARCH_FILTERED_CACHE_TTL', 30),
 
+    'saved_comparison_max_payload_bytes' => (int) env('SAVED_COMPARISON_MAX_PAYLOAD_BYTES', 5 * 1024 * 1024),
+
+    'saved_comparison_max_rows' => (int) env('SAVED_COMPARISON_MAX_ROWS', 2000),
+
 ];

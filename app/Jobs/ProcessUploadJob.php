@@ -12,12 +12,14 @@ use App\Services\UploadHeaderInspector;
 use App\Services\XlsxSanitizer;
 use App\Support\CompareCache;
 use App\Support\RequestContext;
+use App\Support\SafeCache;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Maatwebsite\Excel\Exceptions\NoTypeDetectedException;
@@ -50,42 +52,67 @@ class ProcessUploadJob implements ShouldQueue
         $matched = 0;
         $path = null;
         $succeeded = false;
+        $lockKey = 'uploads:process:supplier:'.$this->upload->supplier_id;
+        $lock = SafeCache::lock($lockKey, 600);
 
-        try {
-            $this->upload->update([
-                'status' => 'processing',
-                'started_at' => now(),
-            ]);
+        if ($lock === null || ! $lock->get()) {
+            $this->failed(new RuntimeException('يوجد ملف قيد المعالجة لنفس المورد. أعد المحاولة بعد انتهاء المعالجة الحالية.'));
 
-            $sourcePath = Storage::disk('local')->path($this->upload->file_path);
-            // بعض الملفات تُنتج بتواريخ عربية في بياناتها الداخلية وتعطّل قراءة Excel.
-            $path = $sanitizer->prepareForReading($sourcePath);
-
-            $this->processFile($path, $manualMap, $normalizer, $resolver, $totalRows, $matched);
-
-            $this->upload->update([
-                'status' => 'done',
-                'total_rows' => $totalRows,
-                'matched_count' => $matched,
-                'unmatched_count' => 0,
-                'finished_at' => now(),
-            ]);
-
-            $succeeded = true;
-        } catch (Throwable $e) {
-            // Mark the upload failed instead of throwing through sync execution or retrying invalid files.
-            $this->failed($e);
-        } finally {
-            if ($path !== null) {
-                $sanitizer->cleanup($path);
-            }
-        }
-
-        if (! $succeeded) {
             return;
         }
 
-        CompareCache::invalidateAfterBulkCleanup([$this->upload->id]);
+        try {
+            try {
+                $this->upload->update([
+                    'status' => 'processing',
+                    'started_at' => now(),
+                ]);
+
+                $sourcePath = Storage::disk('local')->path($this->upload->file_path);
+                // بعض الملفات تُنتج بتواريخ عربية في بياناتها الداخلية وتعطّل قراءة Excel.
+                $path = $sanitizer->prepareForReading($sourcePath);
+
+                DB::transaction(function () use ($path, $manualMap, $normalizer, $resolver, &$totalRows, &$matched) {
+                    $this->processFile($path, $manualMap, $normalizer, $resolver, $totalRows, $matched);
+
+                    $this->upload->update([
+                        'status' => 'done',
+                        'total_rows' => $totalRows,
+                        'matched_count' => $matched,
+                        'unmatched_count' => 0,
+                        'finished_at' => now(),
+                    ]);
+                }, 3);
+
+                $succeeded = true;
+            } catch (Throwable $e) {
+                // Mark the upload failed instead of throwing through sync execution or retrying invalid files.
+                $this->failed($e);
+            } finally {
+                if ($path !== null) {
+                    $sanitizer->cleanup($path);
+                }
+            }
+
+            if (! $succeeded) {
+                return;
+            }
+
+            try {
+                $this->cleanupReplacedUploadFiles();
+            } catch (Throwable $e) {
+                Log::warning('upload_old_file_cleanup_failed', [
+                    'request_id' => RequestContext::id(),
+                    'upload_id' => $this->upload->id,
+                    'supplier_id' => $this->upload->supplier_id,
+                    'message' => $e->getMessage(),
+                ]);
+            }
+
+            CompareCache::invalidateAfterBulkCleanup([$this->upload->id]);
+        } finally {
+            SafeCache::release($lock, $lockKey);
+        }
 
         try {
             $rankingService->recalculateForSupplier($this->upload->supplier_id);
@@ -116,6 +143,7 @@ class ProcessUploadJob implements ShouldQueue
         $uploadId = $this->upload->id;
         $supplierId = $this->upload->supplier_id;
         $offerBuffer = [];
+        $expiresAt = now()->addDays(7);
 
         Excel::import(new SupplierOfferImport(function ($row) use (
             $resolver,
@@ -124,6 +152,7 @@ class ProcessUploadJob implements ShouldQueue
             $supplierId,
             $detectedColumnMap,
             $headerRowIndex,
+            $expiresAt,
             &$totalRows,
             &$matched,
             &$offerBuffer
@@ -161,7 +190,7 @@ class ProcessUploadJob implements ShouldQueue
                 'price' => $price,
                 'discount' => $discount,
                 'bonus' => $bonus !== '' ? $bonus : null,
-                'expires_at' => $now->copy()->addDays(7),
+                'expires_at' => $expiresAt,
                 'is_active' => true,
                 'created_at' => $now,
                 'updated_at' => $now,
@@ -210,6 +239,29 @@ class ProcessUploadJob implements ShouldQueue
                         'updated_at' => now(),
                     ]);
             });
+    }
+
+    private function cleanupReplacedUploadFiles(): void
+    {
+        $oldUploads = Upload::query()
+            ->where('supplier_id', $this->upload->supplier_id)
+            ->where('id', '!=', $this->upload->id)
+            ->whereIn('status', ['done', 'failed'])
+            ->get(['id', 'file_path']);
+
+        foreach ($oldUploads as $old) {
+            if (! $old->file_path || $old->file_path === $this->upload->file_path) {
+                continue;
+            }
+
+            if (Offer::query()->where('upload_id', $old->id)->where('is_active', true)->exists()) {
+                continue;
+            }
+
+            if (Storage::disk('local')->exists($old->file_path)) {
+                Storage::disk('local')->delete($old->file_path);
+            }
+        }
     }
 
     /**

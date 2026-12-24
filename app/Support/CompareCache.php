@@ -6,12 +6,12 @@ final class CompareCache
 {
     public static function platformKey(): string
     {
-        return 'platform_compare_products_cache_v4';
+        return 'platform_compare_products_cache_v5';
     }
 
     public static function uploadKey(int $uploadId): string
     {
-        return "upload_compare_cache_v4_{$uploadId}";
+        return "upload_compare_cache_v5_{$uploadId}";
     }
 
     public static function invalidatePlatform(): void

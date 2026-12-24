@@ -10,7 +10,13 @@ class SavedComparison extends Model
     protected $fillable = [
         'user_id',
         'title',
+        'payload_hash',
+        'items_count',
         'payload',
+    ];
+
+    protected $hidden = [
+        'payload_hash',
     ];
 
     protected function casts(): array

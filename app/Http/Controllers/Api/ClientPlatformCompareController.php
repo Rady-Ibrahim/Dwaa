@@ -17,6 +17,7 @@ use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use PhpOffice\PhpSpreadsheet\IOFactory;
 
@@ -125,7 +126,7 @@ class ClientPlatformCompareController extends Controller
         try {
             $uploads = Upload::query()
                 ->with('supplier:id,name')
-                ->whereHas('offers')
+                ->whereHas('offers', fn ($query) => $query->active())
                 ->orderByDesc('created_at')
                 ->get(['id', 'supplier_id', 'file_path', 'status', 'matched_count', 'created_at']);
 
@@ -343,6 +344,8 @@ class ClientPlatformCompareController extends Controller
      */
     public function exportExcel(Request $request)
     {
+        $tempPath = null;
+
         try {
             if (function_exists('set_time_limit')) {
                 @set_time_limit(600);
@@ -370,7 +373,7 @@ class ClientPlatformCompareController extends Controller
             $export = new PlatformCompareExport($lines);
             $spreadsheet = $export->build();
 
-            $tempPath = storage_path('app/'.$filename);
+            $tempPath = storage_path('app/compare_export_'.Str::uuid().'.xlsx');
             $writer = IOFactory::createWriter($spreadsheet, 'Xlsx');
             $writer->save($tempPath);
             $spreadsheet->disconnectWorksheets();
@@ -381,6 +384,10 @@ class ClientPlatformCompareController extends Controller
                 'Content-Disposition' => 'attachment; filename="'.$filename.'"',
             ])->deleteFileAfterSend(true);
         } catch (\Throwable $e) {
+            if (is_string($tempPath) && is_file($tempPath)) {
+                @unlink($tempPath);
+            }
+
             return $this->errorJson($e);
         }
     }
@@ -588,6 +595,7 @@ class ClientPlatformCompareController extends Controller
     {
         return Offer::query()
             ->where('upload_id', $uploadId)
+            ->active()
             ->with('supplier:id,name,area,phone1,phone2')
             ->orderBy('discount', 'desc')
             ->orderBy('price')
@@ -879,12 +887,15 @@ class ClientPlatformCompareController extends Controller
                                 ->orWhereNull('offers.expires_at');
                         });
                 })
-                ->leftJoin('suppliers', 'suppliers.id', '=', 'offers.supplier_id')
+                ->join('suppliers', 'suppliers.id', '=', 'offers.supplier_id')
+                ->where('suppliers.is_active', true)
                 ->whereNotExists(function ($sub) {
                     $sub->select(DB::raw(1))
                         ->from('offers as better')
+                        ->join('suppliers as better_suppliers', 'better_suppliers.id', '=', 'better.supplier_id')
                         ->whereColumn('better.product_id', 'offers.product_id')
                         ->where('better.is_active', true)
+                        ->where('better_suppliers.is_active', true)
                         ->where(function ($q) {
                             $q->where('better.expires_at', '>', now())
                                 ->orWhereNull('better.expires_at');
@@ -942,9 +953,6 @@ class ClientPlatformCompareController extends Controller
                 }
             }
 
-            // ── توحيد أعلى خصم عبر المنتجات المتشابهة صوتياً ──
-            $this->propagateBestOfferByPhonetic($productsById);
-
             return array_values($productsById);
         });
 
@@ -972,9 +980,15 @@ class ClientPlatformCompareController extends Controller
             $rows = DB::table('products')
                 ->join('offers', function ($join) use ($uploadId) {
                     $join->on('offers.product_id', '=', 'products.id')
-                        ->where('offers.upload_id', '=', $uploadId);
+                        ->where('offers.upload_id', '=', $uploadId)
+                        ->where('offers.is_active', true)
+                        ->where(function ($q) {
+                            $q->where('offers.expires_at', '>', now())
+                                ->orWhereNull('offers.expires_at');
+                        });
                 })
-                ->leftJoin('suppliers', 'suppliers.id', '=', 'offers.supplier_id')
+                ->join('suppliers', 'suppliers.id', '=', 'offers.supplier_id')
+                ->where('suppliers.is_active', true)
                 ->select([
                     'products.id',
                     'products.name_ar',
@@ -1016,9 +1030,6 @@ class ClientPlatformCompareController extends Controller
                     ];
                 }
             }
-
-            // ── توحيد أعلى خصم عبر المنتجات المتشابهة صوتياً ──
-            $this->propagateBestOfferByPhonetic($productsById);
 
             return array_values($productsById);
         });

@@ -16,18 +16,18 @@ class UploadController extends Controller
         $data = $request->validate([
             'supplier_id' => ['required', 'exists:suppliers,id'],
             'file' => ['required', 'file', 'mimes:xlsx,xls,csv', 'max:10240'],
-            'col_name' => ['required', 'string'],
-            'col_price' => ['required', 'string'],
+            'col_name' => ['nullable', 'string'],
+            'col_price' => ['nullable', 'string'],
             'col_discount' => ['nullable', 'string'],
             'col_bonus' => ['nullable', 'string'],
         ]);
 
-        $columnMap = [
-            'name' => $data['col_name'],
-            'price' => $data['col_price'],
+        $columnMap = array_filter([
+            'name' => $data['col_name'] ?? null,
+            'price' => $data['col_price'] ?? null,
             'discount' => $data['col_discount'] ?? null,
             'bonus' => $data['col_bonus'] ?? null,
-        ];
+        ], fn ($value) => $value !== null);
 
         $upload = $this->uploadService->storeUpload(
             (int) $data['supplier_id'],

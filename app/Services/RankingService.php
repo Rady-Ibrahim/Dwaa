@@ -90,13 +90,16 @@ class RankingService
     {
         $bestPerName = DB::table('offers as o')
             ->join('products as p', 'p.id', '=', 'o.product_id')
+            ->join('suppliers as s', 's.id', '=', 'o.supplier_id')
             ->selectRaw('p.normalized_name AS name, MAX(o.discount) AS max_discount')
             ->where('o.is_active', true)
+            ->where('s.is_active', true)
             ->where(fn ($q) => $q->where('o.expires_at', '>', now())->orWhereNull('o.expires_at'))
             ->groupBy('p.normalized_name');
 
         return DB::table('offers as o')
             ->join('products as p', 'p.id', '=', 'o.product_id')
+            ->join('suppliers as s', 's.id', '=', 'o.supplier_id')
             ->selectRaw(
                 'o.supplier_id,
                  COUNT(*) AS total_items,
@@ -109,6 +112,7 @@ class RankingService
             )
             ->joinSub($bestPerName, 'bn', 'bn.name', '=', 'p.normalized_name')
             ->where('o.is_active', true)
+            ->where('s.is_active', true)
             ->where(fn ($q) => $q->where('o.expires_at', '>', now())->orWhereNull('o.expires_at'))
             ->groupBy('o.supplier_id');
     }

@@ -88,7 +88,7 @@ class ProcessUploadJobTest extends TestCase
         );
 
         $upload->refresh();
-        $this->assertSame('done', $upload->status);
+        $this->assertSame('done', $upload->status, (string) $upload->error_msg);
         $this->assertSame(2, $upload->matched_count);
 
         $existingOffer->refresh();
@@ -107,6 +107,116 @@ class ProcessUploadJobTest extends TestCase
             'price' => 30,
             'is_active' => true,
         ]);
+    }
+
+    public function test_successful_upload_removes_replaced_upload_files(): void
+    {
+        Storage::fake('local');
+
+        $supplier = Supplier::factory()->create();
+        $oldPath = 'uploads/old/previous.xlsx';
+        Storage::disk('local')->put($oldPath, 'old');
+
+        $oldUpload = Upload::query()->create([
+            'supplier_id' => $supplier->id,
+            'file_path' => $oldPath,
+            'original_name' => 'previous.xlsx',
+            'column_map' => ['name' => 0, 'price' => 1],
+            'status' => 'done',
+            'finished_at' => now()->subDay(),
+        ]);
+
+        $path = 'uploads/new/offers.xlsx';
+        Storage::disk('local')->put($path, $this->xlsxContents([
+            ['باراسيتامول 500', 15],
+        ]));
+
+        $upload = Upload::query()->create([
+            'supplier_id' => $supplier->id,
+            'file_path' => $path,
+            'original_name' => 'offers.xlsx',
+            'column_map' => ['name' => 0, 'price' => 1],
+            'status' => 'pending',
+        ]);
+
+        (new ProcessUploadJob($upload))->handle(
+            app(NormalizerService::class),
+            app(SupplierOfferProductResolver::class),
+            app(RankingService::class),
+            app(XlsxSanitizer::class),
+        );
+
+        $upload->refresh();
+        $this->assertSame('done', $upload->status, (string) $upload->error_msg);
+        $this->assertFalse(Storage::disk('local')->exists($oldPath));
+        $this->assertNotNull(Upload::query()->find($oldUpload->id));
+        $this->assertTrue(Storage::disk('local')->exists($path));
+    }
+
+    public function test_failed_upload_rolls_back_partial_changes_and_preserves_existing_offers(): void
+    {
+        Storage::fake('local');
+
+        $normalizer = app(NormalizerService::class);
+        $supplier = Supplier::factory()->create();
+        $product = Product::factory()->create([
+            'supplier_id' => $supplier->id,
+            'name_ar' => 'باراسيتامول 500',
+            'normalized_name' => $normalizer->normalize('باراسيتامول 500'),
+            'phonetic_key' => $normalizer->phoneticConsonantKey('باراسيتامول 500'),
+        ]);
+        $offer = Offer::query()->create([
+            'product_id' => $product->id,
+            'supplier_id' => $supplier->id,
+            'price' => 10,
+            'discount' => 0,
+            'expires_at' => now()->addDays(3),
+            'is_active' => true,
+        ]);
+
+        $path = 'uploads/failing.xlsx';
+        Storage::disk('local')->put($path, $this->xlsxContents([
+            ['منتج جديد', 20],
+            ['منتج آخر', 30],
+        ]));
+
+        $upload = Upload::query()->create([
+            'supplier_id' => $supplier->id,
+            'file_path' => $path,
+            'original_name' => 'failing.xlsx',
+            'column_map' => ['name' => 0, 'price' => 1],
+            'status' => 'pending',
+        ]);
+
+        $resolver = new class($normalizer) extends SupplierOfferProductResolver
+        {
+            private int $calls = 0;
+
+            public function resolve(string $normalized, string $rawName, int $supplierId): Product
+            {
+                $this->calls++;
+
+                if ($this->calls === 2) {
+                    throw new \RuntimeException('Simulated resolver failure');
+                }
+
+                return parent::resolve($normalized, $rawName, $supplierId);
+            }
+        };
+
+        (new ProcessUploadJob($upload))->handle(
+            $normalizer,
+            $resolver,
+            app(RankingService::class),
+            app(XlsxSanitizer::class),
+        );
+
+        $this->assertSame('failed', $upload->refresh()->status);
+        $offer->refresh();
+        $this->assertTrue($offer->is_active);
+        $this->assertSame(10.0, (float) $offer->price);
+        $this->assertSame(1, Product::query()->where('supplier_id', $supplier->id)->count());
+        $this->assertSame(1, Offer::query()->where('supplier_id', $supplier->id)->count());
     }
 
     public function test_failed_job_does_not_store_raw_database_errors(): void

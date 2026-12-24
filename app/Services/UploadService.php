@@ -8,6 +8,8 @@ use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\ValidationException;
+use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
+use RuntimeException;
 use Throwable;
 
 class UploadService
@@ -30,32 +32,38 @@ class UploadService
             $this->assertAutoDetectableHeaders($file);
         }
 
-        // Remove physical files of prior uploads for this supplier that finished processing
-        // Keep DB records intact to preserve dashboard statistics.
-        $oldUploads = Upload::query()
-            ->where('supplier_id', $supplierId)
-            ->whereIn('status', ['done', 'failed'])
-            ->get();
+        $path = null;
+        $upload = null;
 
-        foreach ($oldUploads as $old) {
-            if ($old->file_path && Storage::disk('local')->exists($old->file_path)) {
-                Storage::disk('local')->delete($old->file_path);
+        try {
+            $path = $file->store('uploads/'.now()->format('Y/m'), 'local');
+
+            if (! is_string($path) || $path === '') {
+                throw new RuntimeException('تعذر حفظ الملف المرفوع.');
             }
+
+            $upload = Upload::query()->create([
+                'supplier_id' => $supplierId,
+                'file_path' => $path,
+                'original_name' => $file->getClientOriginalName(),
+                'column_map' => $normalizedColumnMap,
+                'status' => 'pending',
+            ]);
+
+            ProcessUploadJob::dispatch($upload);
+
+            return $upload->refresh();
+        } catch (Throwable $e) {
+            if ($upload !== null) {
+                $upload->delete();
+            }
+
+            if (is_string($path) && $path !== '' && Storage::disk('local')->exists($path)) {
+                Storage::disk('local')->delete($path);
+            }
+
+            throw $e;
         }
-
-        $path = $file->store('uploads/' . now()->format('Y/m'), 'local');
-
-        $upload = Upload::query()->create([
-            'supplier_id' => $supplierId,
-            'file_path' => $path,
-            'original_name' => $file->getClientOriginalName(),
-            'column_map' => $normalizedColumnMap,
-            'status' => 'pending',
-        ]);
-
-        ProcessUploadJob::dispatch($upload);
-
-        return $upload->refresh();
     }
 
     private function validateFile(UploadedFile $file): void
@@ -159,9 +167,6 @@ class UploadService
         return $out;
     }
 
-    /**
-     * @param  string|int  $value
-     */
     public function toColumnIndex(string|int $value): int
     {
         if (is_int($value)) {
@@ -179,6 +184,6 @@ class UploadService
             ]);
         }
 
-        return \PhpOffice\PhpSpreadsheet\Cell\Coordinate::columnIndexFromString($letters) - 1;
+        return Coordinate::columnIndexFromString($letters) - 1;
     }
 }

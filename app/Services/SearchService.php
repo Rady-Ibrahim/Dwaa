@@ -306,10 +306,6 @@ class SearchService
             ->limit($limit)
             ->get();
 
-        if ($prefix->count() >= $limit) {
-            return $prefix;
-        }
-
         // 2) Full-text multi-word match; SQLite tests use the legacy fallback.
         $primary = $prefix;
         $needed = $limit - $primary->count();
@@ -345,11 +341,12 @@ class SearchService
             $primary = $primary->concat($extra)->values();
         }
 
-        if ($primary->count() >= $limit || strlen($queryFold) < 3) {
+        if (strlen($queryFold) < 3) {
             return $primary;
         }
 
-        $needed = $limit - $primary->count();
+        $fuzzyReserve = min(20, max(1, intdiv($limit, 10)));
+        $fuzzyNeeded = max($fuzzyReserve, $limit - $primary->count());
         $seen = array_flip($primary->modelKeys());
 
         // Stage 3: Hybrid phonetic search (DB-level speed + PHP-level accuracy)
@@ -361,7 +358,7 @@ class SearchService
             ->tap($offerFilterScope)
             ->whereNotIn('id', array_keys($seen))
             ->select(['id', 'supplier_id', 'name_ar', 'name_en', 'code', 'normalized_name'])
-            ->limit($needed * 5)  // Fetch 5x to ensure enough results after PHP filtering
+            ->limit($fuzzyNeeded * 5)  // Fetch 5x to ensure enough results after PHP filtering
             ->get();
 
         // Step 2: Filter candidates with precise PHP matching and rank by prefix match
@@ -393,7 +390,7 @@ class SearchService
         // Sort by prefix match score (descending) to prioritize products starting with query
         usort($matchedCandidates, fn ($a, $b) => $b['score'] <=> $a['score']);
 
-        $extraIds = array_slice(array_column($matchedCandidates, 'id'), 0, $needed);
+        $extraIds = array_slice(array_column($matchedCandidates, 'id'), 0, $fuzzyNeeded);
 
         if (empty($extraIds)) {
             return $primary;
@@ -406,7 +403,14 @@ class SearchService
             ->select(['id', 'supplier_id', 'name_ar', 'name_en', 'code', 'normalized_name'])
             ->get();
 
-        return $primary->concat($extra)->values();
+        if ($extra->isEmpty()) {
+            return $primary;
+        }
+
+        $roomForPrimary = max(0, $limit - $extra->count());
+        $base = $primary->take($roomForPrimary)->values();
+
+        return $base->concat($extra)->unique('id')->take($limit)->values();
     }
 
     private function supportsFullText(): bool

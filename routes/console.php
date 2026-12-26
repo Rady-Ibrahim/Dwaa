@@ -10,3 +10,6 @@ Artisan::command('inspire', function () {
 
 Schedule::command('rankings:recalculate')->dailyAt('00:05');
 Schedule::command('uploads:prune-old --days=30')->weekly();
+Schedule::command('catalog:cleanup-stale --days=30 --delete')
+    ->cron('0 3 */10 * *')
+    ->withoutOverlapping();
